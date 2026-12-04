@@ -7,7 +7,9 @@ Input is the output of ``conary rq --labels`` on the bootstrap label (one
 are not listed by rq and are ignored here).
 
   capsule_state.py plan   MANIFEST LABEL < rq   -> name<TAB>version<TAB>action
-  capsule_state.py verify MANIFEST LABEL < rq   -> count; exit 1 on a mismatch
+  capsule_state.py verify MANIFEST LABEL [EXTRA...] < rq
+                                                -> count; exit 1 on a mismatch
+                                                   (EXTRA: non-capsule troves)
   capsule_state.py warnings LOG...              -> count per warning class
 
 Actions (the manifest's mapped Conary version is the one wanted):
@@ -26,6 +28,10 @@ import sys
 
 import capsules
 import manifest
+
+# Troves on the label that are not capsules: conary (task 4.6); task 4.7 adds
+# its group.  verify neither counts nor reports them.
+NON_CAPSULE = frozenset({"conary"})
 
 LINE_RE = re.compile(r"^(?P<name>[^=\s]+)=(?P<label>[^/\s]+)/(?P<ver>\S+)$")
 WARNING_RE = re.compile(r"^warning: ([A-Za-z0-9_]+): ")
@@ -75,9 +81,17 @@ def plan(entries, rq_text, label):
                     binaries, sources)) for e in entries]
 
 
-def verify(entries, rq_text, label):
-    """(number of capsule names found, problems) against the manifest."""
+def verify(entries, rq_text, label, extra=()):
+    """(number of capsule names found, problems) against the manifest.
+
+    ``extra`` names troves that are on the label but are not capsules (conary,
+    later the group); they are neither counted nor reported unless the
+    manifest also lists them.
+    """
     binaries, _ = parse_rq(rq_text, label)
+    want_names = {e.name for e in entries}
+    binaries = {n: v for n, v in binaries.items()
+                if n in want_names or n not in extra}
     want = {e.name: capsules.conary_version(e.version) for e in entries}
     problems = []
     for name in sorted(want):
@@ -123,7 +137,8 @@ def main(argv):
                              key=lambda kv: (-kv[1], kv[0])):
             print("%7d  %s" % (n, cls))
         return 0
-    if len(argv) != 3 or argv[0] not in ("plan", "verify"):
+    if (len(argv) < 3 or argv[0] not in ("plan", "verify")
+            or (argv[0] == "plan" and len(argv) != 3)):
         sys.stderr.write(__doc__)
         return 2
     entries = manifest.read_manifest(argv[1])
@@ -132,7 +147,8 @@ def main(argv):
         for name, version, action in plan(entries, text, argv[2]):
             print("%s\t%s\t%s" % (name, version, action))
         return 0
-    count, problems = verify(entries, text, argv[2])
+    count, problems = verify(entries, text, argv[2],
+                           NON_CAPSULE.union(argv[3:]))
     print("capsule troves on %s: %d, manifest lines: %d"
           % (argv[2], count, len(entries)))
     for p in problems:

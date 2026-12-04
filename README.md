@@ -32,8 +32,8 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
 
     # tests (offline; build tiny rpms with rpmbuild) and lint
     devenv/run sh -c 'cd /distro && python3 -m pytest -q tests'
-    devenv/run python3 -m pyflakes /distro/closure.py /distro/manifest.py /distro/capsules.py /distro/make-capsules.py /distro/capsule_state.py /distro/depproof.py /distro/tests
-    shellcheck -x fetch-rpms.sh commit-capsules.sh dep-proof.sh lib/repo.sh        # on the host, shellcheck is not in the container
+    devenv/run python3 -m pyflakes /distro/closure.py /distro/manifest.py /distro/capsules.py /distro/make-capsules.py /distro/capsule_state.py /distro/depproof.py /distro/conary_state.py /distro/resolve_deps.py /distro/tests
+    shellcheck -x fetch-rpms.sh commit-capsules.sh commit-conary.sh check-conary.sh dep-proof.sh lib/repo.sh        # on the host, shellcheck is not in the container
 
 ## Files
 
@@ -46,6 +46,7 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
 - `make-capsules.py WORKDIR`, `capsules.py`: the capsule recipe generator.
 - `commit-capsules.sh WORKDIR`, `lib/repo.sh`, `capsule_state.py`: the repository stage (below).
 - `dep-proof.sh WORKDIR`, `depproof.py`: the dependency proof (below).
+- `commit-conary.sh WORKDIR`, `check-conary.sh`, `conary_state.py`, `resolve_deps.py`, `recipes/conary/conary.recipe`: conary as a source-built trove (below).
 - `tests/`: pytest tests (`-m "not slow"` skips the ones that start a server).
 
 ## Manifest
@@ -287,3 +288,87 @@ task 4.8 matter. Conary's own failure report then ends in `Error in
 sys.excepthook ... TypeError: a bytes-like object is required, not 'str'`
 (`util.excepthook` -> `formatTrace` -> `BoundedStringIO`), which hides the
 traceback.
+
+## Conary as a source-built trove (commit-conary.sh, check-conary.sh)
+
+    devenv/run bash /distro/commit-conary.sh /distro/work
+    devenv/run bash /distro/check-conary.sh
+
+`commit-conary.sh` cooks conary itself, from the committed `HEAD` of the
+conary checkout (`/src`), onto the label next to the capsules.
+
+- **Version**: `<Makefile VERSION>_git<12 hex digits of HEAD>`, for example
+  `2.5.9_gite610af0b3d4e` (`conary_state.py version`, validated with the
+  capsules' Conary version rules). The same commit always gives the same
+  version, every new commit a new one. A dirty `/src` prints a warning:
+  uncommitted changes are not in the archive, so commit a conary fix before
+  running the stage.
+- **Tarball**: `work/conary/conary-<version>.tar.gz`, from `git archive
+  --prefix=conary-<version>/ HEAD | gzip -n` (byte-identical for a commit).
+  `work/conary/conary.recipe` is `recipes/conary/conary.recipe` with
+  `@VERSION@` and `@CHANGESET@` filled in; the tracked recipe holds no hash.
+  Both are committed as `conary:source` (copies, as for the capsules) and
+  cooked; log `$BOOT/logs/conary.log`.
+- **Resume**: the same plan as the capsules (`conary_state.py plan`, which
+  reuses `capsule_state`). The binary exists: prints `skip`, exits 0. Another
+  commit: `resync` (check out, replace the files, commit, cook). Resume keys
+  on the version only: a changed recipe at the same commit is skipped, so
+  commit a Conary change or reset the repository.
+- **Capsule check**: `capsule_state.py verify` accepts the non-capsule troves
+  of `capsule_state.NON_CAPSULE` (conary; 4.7 adds its group) and does not
+  count them, so a rerun of `commit-capsules.sh` still ends with 220
+  capsules.
+
+### The recipe
+
+`CPackageRecipe`, `clearBuildReqs()`: the capsule set is runtime rpms only
+(no gcc, make, python3-devel, openssl-devel, zlib-devel), so the build uses
+the container's toolchain and python3 (Fedora 45, the same python3 and
+libraries as the capsules, hence the same sonames; the cook warns with
+`EnforceSonameBuildRequirements`, no error). Build and install:
+`make PYTHON=/usr/bin/python3 CHANGESET=<hash> NO_KID=1 lib=%(lib)s`
+(`CHANGESET` explicit because a tarball has no `.git`; `NO_KID` because
+`kidc` is not available; `lib=%(lib)s` is `lib64` on aarch64). The Makefile
+installs the whole package, `.py` and `.so`, into one directory,
+`/usr/lib64/python3.15/site-packages/conary` (Fedora's sitearch, which is where
+the python3 capsules put theirs; `check-conary.sh` asserts that
+`python3-libs:rpm` owns that directory). Also installed: `/usr/bin/conary`,
+`cvc`, `conary-debug`, `ccs2tar`, `dbsh`, `rpm2cpio`, `/etc/conary` (config,
+macros, arch/use/components/site, keyrings as initial contents),
+`/usr/libexec/conary/perlreqs.pl`, `/usr/lib64/conary/filename_wrapper.so`,
+`/usr/share/conary`, man pages, docs. Components `:python :runtime :config
+:data :lib :doc :supdoc`.
+
+### Dependencies
+
+The capsules provide `file:`, `soname:` and `python:` dependencies for their
+own files (conary's capsule policy computes them), so the automatic
+requirements of the cooked trove resolve against the capsules with no manual
+trove requirements: `glibc`, `openssl-libs`, `zlib-ng-compat`,
+`elfutils-libelf`, `bash`, `python3`, `python3-libs`, `python3-rpm`,
+`python3-pycryptodomex`. `abi:` and `rpmlib:` are ignored by the client
+(`conarycfg.ignoreDependencies`) and not checked. Three automatic
+requirements have no provider and are dropped in the recipe
+(`conary_state.DROPPED`, with the reason; the check lists each with its
+provider or `none`): `file: /usr/bin/perl` (`perlreqs.pl`, used only when
+cooking perl packages), `python: psycopg2` and `python: webob` (the optional
+repository server). `check-conary.sh` resolves every remaining requirement
+(`resolve_deps.py`: one `resolveDependencies` query, the one behind
+`conary rq --what-provides`) and prints `requirement -> provider`; any
+`UNRESOLVED` line fails it.
+
+`lib/repo.sh` needed two fixes for this stage: it did not copy
+`config/components/{base,invariant}` (so every file landed in `:runtime`), and
+`repo_cvc` now puts `/usr/bin` before `/usr/sbin` in `PATH` (the container
+lists `/usr/sbin` first, it is a symlink to `bin`, and the python dependency
+policy takes the interpreter path from `PATH`, which gave an unprovided
+`file: /usr/sbin/python3`).
+
+### Smoke
+
+`check-conary.sh` ends by making a changeset of the trove, unpacking it with
+`ccs2tar` into `$BOOT/smoke`, and running, from a directory without a conary
+package, with an empty environment except
+`PYTHONPATH=$BOOT/smoke/usr/lib64/python3.15/site-packages`:
+`python3 $BOOT/smoke/usr/bin/conary --version`, and the `__file__` of
+`conary` and `conary.lib.ext.streams`, which must be under the scratch tree.

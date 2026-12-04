@@ -137,3 +137,22 @@ def test_cli_plan_and_verify(tmp_path, capsys, monkeypatch):
     assert capsule_state.main(["verify", str(m), LABEL]) == 1
     out = capsys.readouterr()
     assert "missing: b" in out.err
+
+
+def test_cli_verify_accepts_conary_by_default_and_reports_other_extras(
+        tmp_path, capsys, monkeypatch):
+    import io
+    m = tmp_path / "manifest.tsv"
+    manifest.write_manifest([E("a")], m)
+    text = rq("a=%s/1.0-1-1" % LABEL, "conary=%s/2.5.9_gitabc-1-1" % LABEL)
+    monkeypatch.setattr("sys.stdin", io.StringIO(text))
+    assert capsule_state.main(["verify", str(m), LABEL]) == 0
+    assert "capsule troves on %s: 1, manifest lines: 1" % LABEL \
+        in capsys.readouterr().out
+    text += "group-bootstrap=%s/1-1-1\n" % LABEL
+    monkeypatch.setattr("sys.stdin", io.StringIO(text))
+    assert capsule_state.main(["verify", str(m), LABEL]) == 1
+    assert "extra: group-bootstrap" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin", io.StringIO(text))
+    assert capsule_state.main(["verify", str(m), LABEL,
+                               "group-bootstrap"]) == 0

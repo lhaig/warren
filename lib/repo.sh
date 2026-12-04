@@ -58,6 +58,13 @@ repo_render_config() {
         find "$SRC/config/$d" -maxdepth 1 -type f ! -name Makefile \
             -exec cp {} "$BOOT/etc/$d/" ';'
     done
+    # the component filters are in components/base and components/invariant;
+    # without them every file of a package lands in :runtime
+    local sub
+    for sub in base invariant; do
+        rm -rf "${BOOT:?}/etc/components/$sub"
+        cp -R "$SRC/config/components/$sub" "$BOOT/etc/components/$sub"
+    done
     local pw
     pw=$(cat "$BOOT/etc/password")
     cat > "$BOOT/serverrc" <<RC
@@ -170,8 +177,12 @@ repo_cvc() {
     local cmd=$1 extra=()
     shift
     [ "$cmd" = cook ] && extra=(--unknown-flags)
+    # /usr/bin first: the container's PATH lists /usr/sbin first, which is
+    # /usr/bin (merged sbin), and the python dependency policy takes the
+    # interpreter path from PATH, so it would require file: /usr/sbin/python3,
+    # which no capsule provides
     HOME=$BOOT/home PYTHONPATH=$SRC CONARY_POLICY_PATH=$POLICY \
-        python3 "$SRC/commands/cvc" "$cmd" "${extra[@]}" "$@"
+        PATH=/usr/bin:$PATH python3 "$SRC/commands/cvc" "$cmd" "${extra[@]}" "$@"
 }
 
 # repo_conary COMMAND ARGS...: conary against the repository

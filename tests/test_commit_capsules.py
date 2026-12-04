@@ -209,3 +209,32 @@ def test_cook_failure_after_commit_resumes_with_cook_only(tmp_path,
     second = run(work, boot, port)
     assert "cook-fails=1.0 (cook)" in second.stdout
     assert "already exists" not in (boot / "logs" / "cook-fails.log").read_text()
+
+
+@pytest.mark.slow
+def test_commit_conary_cooks_once_then_skips(tmp_path):
+    """commit-conary.sh on a scratch repository: the first run cooks conary
+    from a git archive of /src, the second at the same commit skips."""
+    script = os.path.join(HERE, "commit-conary.sh")
+    work = tmp_path / "work"
+    work.mkdir()
+    boot = tmp_path / "boot"
+    port = free_port()
+    env = dict(os.environ, BOOT=str(boot), REPO_PORT=str(port))
+
+    def stage():
+        return subprocess.run(["bash", script, str(work)], env=env,
+                              capture_output=True, text=True, timeout=500)
+
+    first = stage()
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "cooked conary=2.5." in first.stdout
+    tarballs = list((work / "conary").glob("conary-2.5.*_git*.tar.gz"))
+    assert len(tarballs) == 1
+    assert "@" not in (work / "conary" / "conary.recipe").read_text()
+    assert no_listener(port)
+
+    second = stage()
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert "skip, conary=" in second.stdout
+    assert no_listener(port)

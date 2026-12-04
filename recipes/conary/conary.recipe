@@ -1,0 +1,50 @@
+# Conary, built from source (task 4.6).  Not generated: tracked by hand.
+#
+# commit-conary.sh renders the placeholders below (conary_state.py render) and
+# commits the result with the git-archive tarball of the conary checkout:
+#   @VERSION@    <Makefile VERSION>_git<12 hex digits of the commit>
+#   @CHANGESET@  the commit part, the Makefile's CHANGESET (a tarball has no
+#                .git, so it is passed explicitly)
+
+
+class Conary(CPackageRecipe):
+    name = 'conary'
+    version = '@VERSION@'
+    changeset = '@CHANGESET@'
+
+    # The capsule set (Fedora runtime rpms) has no compiler, make, python3-devel,
+    # openssl-devel or zlib-devel, so the build requirements cannot be named.
+    # The cook runs in the Fedora 45 container, whose toolchain and python3
+    # are the ones the capsules were built for.
+    clearBuildReqs()
+
+    def setup(r):
+        import sys
+        pyver = '%d.%d' % sys.version_info[:2]
+        # one directory for the whole package, .py and .so: Fedora's sitearch
+        # (/usr/lib64 on aarch64), which is where the python3 capsules put
+        # their own packages.  The Makefile never splits lib and lib64.
+        r.macros.sitepkgs = '%(libdir)s/python' + pyver + '/site-packages'
+        r.macros.changeset = r.changeset
+        r.addArchive('conary-%(version)s.tar.gz')
+        mkargs = ('PYTHON=/usr/bin/python3 '
+                  'CHANGESET=%(changeset)s '
+                  'NO_KID=1 '                  # kidc is not available
+                  'lib=%(lib)s ')
+        r.Make(mkargs)
+        r.MakeInstall(mkargs)
+        # keyrings are binary data, not text config
+        r.Config(exceptions=r'%(sysconfdir)s/conary/(pubring|trustdb)\.gpg')
+        r.InitialContents(r'%(sysconfdir)s/conary/(pubring|trustdb)\.gpg')
+
+        # Dependencies.  The capsules provide file:, soname: and python:
+        # dependencies of their own files, so the automatic requirements
+        # resolve against them (check-conary.sh lists the provider of
+        # each).  Three would not:
+        #  - perlreqs.pl is run only when cooking a perl package, and no perl
+        #    is in the capsule set;
+        #  - psycopg2 and webob are imported only by the optional repository
+        #    server code (PostgreSQL driver, WSGI hooks), not by conary or cvc.
+        r.Requires(exceptDeps=(r'%(libexecdir)s/conary/perlreqs\.pl',
+                               r'file: /usr/bin/perl'))
+        r.Requires(exceptDeps=r'python: (psycopg2|webob)(\.\S+)?$')
