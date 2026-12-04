@@ -48,6 +48,13 @@ SHA_RE = re.compile(r"^[0-9a-f]{64}\Z")
 BAD_PREFIXES = ("info-", "group-", "fileset-")
 
 
+# Capsule scripts that conary-policy's WarnScriptSharedLibrary turns into a
+# cook error (the script mentions ld.so.conf) although the script is the
+# package's own ldconfig setup: name -> scripts to except.  Found by cooking
+# the whole set; every other package cooks without one.
+SCRIPT_LIBRARY_EXCEPTIONS = {"glibc": ("postin",)}
+
+
 def conary_version(rpm_version):
     """Map an rpm version to a Conary version string, or raise ValueError."""
     version = rpm_version.replace("^", "_") if isinstance(rpm_version, str) \
@@ -118,10 +125,17 @@ def render_recipe(e):
         "    name = %r\n"
         "    version = %r\n"
         "\n"
+        "    # a capsule only repackages the rpm: nothing is built\n"
+        "    clearBuildReqs()\n"
+        "\n"
         "    def setup(r):\n"
         "        r.addCapsule(%r)\n"
         % (e.name, e.epoch, e.version, e.release, e.arch, e.sha256,
-           class_name(name), name, version, manifest.filename(e)))
+           class_name(name), name, version, manifest.filename(e))
+        + "".join(
+            "        r.WarnScriptSharedLibrary(exceptions=%r)\n"
+            % (re.escape(manifest.filename(e)) + "/" + script)
+            for script in SCRIPT_LIBRARY_EXCEPTIONS.get(name, ())))
 
 
 def _write_atomic(path, text):

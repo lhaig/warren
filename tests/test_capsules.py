@@ -120,6 +120,12 @@ def test_render_ast_shape():
     assert len(calls) == 1
     assert [a.value for a in calls[0].args] == [
         "libstdc++-16.2.1-1.fc45.noarch.rpm"]
+    # a capsule builds nothing: without clearBuildReqs() a cook demands
+    # bash:runtime, gcc and the rest of the default build requirements
+    stmts = [n.value.func.id for n in cls.body
+             if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
+             and isinstance(n.value.func, ast.Name)]
+    assert stmts == ["clearBuildReqs"]
 
 
 def make_workdir(tmp_path, tiny_rpms, names, **kw):
@@ -273,3 +279,19 @@ def test_valid_entry_renders_single_line_header():
     text = capsules.render_recipe(entry())
     header = [ln for ln in text.splitlines() if ln.startswith("# rpm: ")]
     assert header == ["# rpm: foo-0:1.0-1.fc45.noarch sha256 " + "0" * 64]
+
+
+def test_glibc_gets_the_script_library_exception_and_others_do_not():
+    import re
+    text = capsules.render_recipe(entry("glibc", "2.44", "2.fc45",
+                                        arch="aarch64"))
+    calls = [n for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "WarnScriptSharedLibrary"]
+    assert len(calls) == 1
+    pattern = calls[0].keywords[0].value.value
+    assert calls[0].keywords[0].arg == "exceptions"
+    assert re.match(pattern, "glibc-2.44-2.fc45.aarch64.rpm/postin")
+    assert not re.match(pattern, "glibc-2.44-2.fc45.aarch64.rpm/preun")
+    assert not re.match(pattern, "glibcx2y44-2.fc45.aarch64.rpm/postin")
+    assert "WarnScriptSharedLibrary" not in capsules.render_recipe(entry("foo"))

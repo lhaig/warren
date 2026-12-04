@@ -24,10 +24,16 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
     # one CapsuleRecipe per manifest line under work/recipes/<name>/
     devenv/run python3 /distro/make-capsules.py /distro/work
 
+    # commit and cook every capsule into the local repository (task 4.5)
+    devenv/run bash /distro/commit-capsules.sh /distro/work
+
+    # dependency proof: an rpm requirement is a Conary dependency (needs root for rpm's chroot)
+    devenv/run --root bash /distro/dep-proof.sh /distro/work
+
     # tests (offline; build tiny rpms with rpmbuild) and lint
     devenv/run sh -c 'cd /distro && python3 -m pytest -q tests'
-    devenv/run python3 -m pyflakes /distro/closure.py /distro/manifest.py /distro/capsules.py /distro/make-capsules.py /distro/tests
-    shellcheck -x fetch-rpms.sh        # on the host, shellcheck is not in the container
+    devenv/run python3 -m pyflakes /distro/closure.py /distro/manifest.py /distro/capsules.py /distro/make-capsules.py /distro/capsule_state.py /distro/depproof.py /distro/tests
+    shellcheck -x fetch-rpms.sh commit-capsules.sh dep-proof.sh lib/repo.sh        # on the host, shellcheck is not in the container
 
 ## Files
 
@@ -38,7 +44,9 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
   `rpm` python module).
 - `manifest.py`: write, read and verify `manifest.tsv`.
 - `make-capsules.py WORKDIR`, `capsules.py`: the capsule recipe generator.
-- `tests/`: pytest tests.
+- `commit-capsules.sh WORKDIR`, `lib/repo.sh`, `capsule_state.py`: the repository stage (below).
+- `dep-proof.sh WORKDIR`, `depproof.py`: the dependency proof (below).
+- `tests/`: pytest tests (`-m "not slow"` skips the ones that start a server).
 
 ## Manifest
 
@@ -171,3 +179,111 @@ such as `389-ds-base` is fine), the rest `[A-Za-z0-9._+-]`, and no `info-`,
 The recipe class is `Rpm_` plus the name with every non-alphanumeric character
 escaped as `_%02x` (`libstdc++` -> `Rpm_libstdc_2b_2b`), injective and always a
 valid identifier. All values reach recipe source through `repr()`.
+
+## The bootstrap repository (commit-capsules.sh)
+
+`devenv/run bash /distro/commit-capsules.sh /distro/work` commits every recipe
+of `work/recipes` as a `:source` trove and cooks it into a standalone-server
+SQLite repository on the `/build` volume, label `localhost@bootstrap:fc45`,
+flavour `is: aarch64`. Order is manifest order; the first failure stops the
+run with `FAILED <name>, log <path>` and a non-zero exit. The server binds
+`127.0.0.1` only and is stopped on exit, INT and TERM.
+
+### Layout (everything under `BOOT`, default `/build/bootstrap`)
+
+| path | content |
+| --- | --- |
+| `repo/sqldb`, `repo/contents` | the repository (SQLite and content store) |
+| `serverrc`, `conaryrc` (mode 600) | generated config; `home/.conaryrc` links to `conaryrc` |
+| `etc/{arch,use,components,site}` | copies of `/src/config/...` without the Makefile |
+| `etc/password`, `etc/user-added` | the repository user's generated password, and its marker |
+| `logs/<name>.log` | output of the last attempt for each capsule; `logs/timings.tsv`, `logs/server.log` |
+| `checkouts/<name>` | scratch checkout, recreated per attempt and removed on success |
+| `rq.txt`, `plan.tsv` | the batch query and the per-capsule decision of the current run |
+| `server.pid` | the running server |
+
+No Conary state (`CONARY` files) is written under `/distro/work`: a checkout is
+a copy in `checkouts/` (a hard link cannot cross filesystems), so
+**resetting the repository is `devenv/run rm -rf /build/bootstrap`**.
+
+### Config
+
+`lib/repo.sh` renders `conaryrc` and `serverrc` from `BOOT`, `REPO_PORT`
+(default `17710`), `REPO_LABEL`, `REPO_ARCH`, `SRC` (`/src`) and `POLICY`
+(`$CONARY_POLICY_PATH` or `/policy`). `conaryrc` holds: `root`
+`$BOOT/buildroot`, `buildLabel`/`installLabelPath` the label, `buildFlavor is:
+aarch64`, `policyDirs`, `enforceManagedPolicy False`, `defaultMacros
+/src/config/macros`, `archDirs`/`useDirs`/`componentDirs`/`siteConfigPath` the
+copies above, `name`/`contact`, `user` and `repositoryMap
+localhost http://127.0.0.1:$REPO_PORT/conary/`, and `tmpDir`/`buildPath`/
+`lookaside` on `/build`. `cvc cook` is always run with `--unknown-flags`
+(the arch-only `buildFlavor` leaves flags unset). The port is fixed so that
+`repositoryMap` is stable across tasks; a busy port makes `repo_start` fail
+with a message, set `REPO_PORT` to change it. A server left by a crashed run
+is recognised through `server.pid` and replaced; anything else on the port is
+an error.
+
+### Reuse by tasks 4.6 - 4.8
+
+    . /distro/lib/repo.sh     # no side effects, no set -e, no traps
+    repo_init                 # idempotent: layout, config, user
+    trap repo_stop EXIT       # also INT and TERM
+    repo_start                # refuses a busy port, waits until it answers
+    repo_cvc cook ...         # cvc with the generated config
+    repo_conary update ...    # conary with the generated config
+
+### Resume
+
+One `conary rq --labels` batch up front, then `capsule_state.py plan` decides
+per capsule, comparing the manifest's mapped Conary version with the troves:
+
+| state on the label | action |
+| --- | --- |
+| binary `name=version` exists | skip |
+| `name:source` at that version, no such binary | cook only (killed between commit and cook; `newpkg` would refuse an existing source) |
+| `name:source` at another version | check out, replace the files, commit, cook (manifest version bump) |
+| neither | `newpkg`, `add`, `commit`, cook |
+
+The commit is atomic on the server, so killing the script at any point leaves
+one of these four states. A second run with everything present only does the
+batch query and the check below.
+
+Resume keys on `name=version` only. A recipe that changes at the same version
+(for example a new policy exception from capsules.py) is skipped and never
+recommitted; reset the repository (`rm -rf /build/bootstrap`) after such a
+change.
+
+### The check
+
+After the loop `capsule_state.py verify` parses `conary rq --labels` again
+and requires the capsule names (`:source` and components ignored) to equal the
+manifest's names, once each at the manifest's version; it prints
+`capsule troves on <label>: N, manifest lines: N`. Otherwise the script fails.
+
+## Dependency proof (dep-proof.sh)
+
+`devenv/run --root bash /distro/dep-proof.sh /distro/work` picks (depproof.py)
+a noarch capsule A whose rpm requires exactly one other package B of the set,
+neither with scriptlets (an empty root has no `/bin/sh`), and runs, against an
+empty scratch root `$BOOT/depproof-root`: `conary update A` (must fail naming
+the requirement), then `update A --resolve` and `update A B` (reported, not
+asserted). Output goes to `logs/dep-proof.log`; see the task report for a
+captured run.
+
+Captured run (A = `fedora-release`, B = `fedora-release-common`), step 1:
+
+    conary update fedora-release --root /build/bootstrap/depproof-root
+    8 additional troves are needed:
+        fedora-release-common:rpm=45-1-1 is required by:
+           fedora-release:rpm=45-1-1
+        ... (fedora-repos, fedora-gpg-keys, filesystem, setup, ... transitively)
+    exit status 1
+
+Step 2 (`--resolve`) and step 3 (`update A B`) resolve the closure; the rpm
+install then stops with `package ... does not verify: Header OpenPGP V4
+RSA/SHA256 signature, key ID 655a4b02f577861e: NOKEY` (rpm checks the
+Fedora signature during `ts.run`, no key is imported in the empty root), a
+task 4.8 matter. Conary's own failure report then ends in `Error in
+sys.excepthook ... TypeError: a bytes-like object is required, not 'str'`
+(`util.excepthook` -> `formatTrace` -> `BoundedStringIO`), which hides the
+traceback.
