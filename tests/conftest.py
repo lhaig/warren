@@ -6,6 +6,8 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# conary itself (for conary.versions); a missing checkout is an error, not a skip
+sys.path.insert(1, os.environ.get('CONARY_SRC', '/src'))
 
 SPEC = """\
 Name: {name}

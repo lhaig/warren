@@ -21,9 +21,12 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
     devenv/run python3 /distro/closure.py subtrees /distro/work/rpms /distro/roots.txt
     devenv/run python3 /distro/closure.py weakdeps /distro/work/rpms systemd
 
+    # one CapsuleRecipe per manifest line under work/recipes/<name>/
+    devenv/run python3 /distro/make-capsules.py /distro/work
+
     # tests (offline; build tiny rpms with rpmbuild) and lint
     devenv/run sh -c 'cd /distro && python3 -m pytest -q tests'
-    devenv/run python3 -m pyflakes /distro/closure.py /distro/manifest.py /distro/tests
+    devenv/run python3 -m pyflakes /distro/closure.py /distro/manifest.py /distro/capsules.py /distro/make-capsules.py /distro/tests
     shellcheck -x fetch-rpms.sh        # on the host, shellcheck is not in the container
 
 ## Files
@@ -34,7 +37,8 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
 - `closure.py`: the offline closure checker (library and CLI, stdlib plus the
   `rpm` python module).
 - `manifest.py`: write, read and verify `manifest.tsv`.
-- `tests/`: pytest tests for both.
+- `make-capsules.py WORKDIR`, `capsules.py`: the capsule recipe generator.
+- `tests/`: pytest tests.
 
 ## Manifest
 
@@ -104,3 +108,66 @@ requirement, so this proves the evaluator matches the rpm that installs the set.
   which is xz-compressed, so the initramfs builder needs xz-capable kmod.
 - Networking for cloud-init and Lima: `systemd-networkd` is a root; whether it
   suffices is decided in the 4.10 boot proof.
+
+## Capsule recipes (make-capsules.py)
+
+`make-capsules.py WORKDIR` reads `WORKDIR/manifest.tsv` and writes, per line,
+`WORKDIR/recipes/<name>/<name>.recipe`: a `CapsuleRecipe` subclass with
+`name` = the rpm name, `version` = the mapped version and one
+`r.addCapsule('<name>-<version>-<release>.<arch>.rpm')`. Output is
+deterministic (sorted, no timestamps) and rerunnable: it overwrites its own
+recipes, removes `recipes/<name>` directories whose name is no longer in the
+manifest, and leaves other files in surviving directories (such as a `CONARY`
+state file) alone. The whole manifest is validated first (names, versions,
+collisions, rpm present with the manifest's sha256), so a failure writes and
+removes nothing. Failures print `make-capsules: '<name>'-'<epoch>':'<version>'-'<release>'.'<arch>': <reason>` (each field quoted with repr, so a hostile value cannot forge the line)
+and exit 1.
+
+The recipe header comment records the NEVRA and sha256. **The rpm epoch and
+release are not part of the Conary version**: Conary's own source and build
+counts form the release (`1.3.1~rc1-1-1`).
+
+### How the rpm reaches the cook
+
+The rpm is placed **next to the recipe** as a regular file: a hard link to
+`work/rpms/` (no extra disk; a copy would double the 177 MB of rpms), with a
+copy fallback if linking fails (different filesystem). A local `cvc cook`
+searches the recipe's directory first. Not a symlink: `cvc add` rejects
+absolute symlink targets, and task 4.5 has to commit the rpm into `:source` as
+a regular file. `sourceSearchDir /distro/work/rpms` in the cfg would also work
+for a local cook, but is not enough for a commit. On a rerun a file with the
+right sha256 is kept; anything else (wrong content, a symlink) is replaced.
+
+### Version mapping
+
+Taken from `conary/versions.py` (`Revision` parsing, the version field accepts
+only `[A-Za-z0-9]` and `()+,.;_~`) and `conary/build/loadrecipe.py`
+(`_validateRecipe` rejects `-` in `recipe.version`). **`~` is legal**
+(contrary to the PRD); `~rc1` cooks and `libtommath=1.3.1~rc1` parses as a
+troveSpec. rpm versions are `[A-Za-z0-9._+~^]`, so only `^` needs mapping:
+
+| rpm version | Conary version | rule |
+| --- | --- | --- |
+| `2.25` | `2.25` | unchanged |
+| `1.3.1~rc1` | `1.3.1~rc1` | `~` unchanged |
+| `2026.2.92_v9.0.319` | same | `_` unchanged |
+| `1.0+git` | same | `+` unchanged |
+| `1.0^git123` | `1.0_git123` | `^` becomes `_` |
+| `1-2`, empty, quotes, `\`, newline, `/`, `:`, `@`, space, `(),;$` | rejected | ValueError |
+
+`^` -> `_` is not injective on purpose: if one package maps two versions to
+one string (`1.0^a`, `1.0_a`) the generator fails naming both. `(),;` are legal
+to Conary but are troveSpec and shell hazards, so they are rejected. Conary
+orders versions by timestamp, not by string, so rpm's `~` and `^` ordering is
+not reproduced. The real manifest has one `~` and one `_`, no `^`.
+
+### Name mapping
+
+The Conary name is the rpm name unchanged, or the line is rejected: first
+character an ASCII letter or digit (a leading `_` is rejected, a leading digit
+such as `389-ds-base` is fine), the rest `[A-Za-z0-9._+-]`, and no `info-`,
+`group-` or `fileset-` prefix (Conary reserves them). `libstdc++`,
+`libcom_err` and `python3-rpm` pass. No name mapping means no name collisions.
+The recipe class is `Rpm_` plus the name with every non-alphanumeric character
+escaped as `_%02x` (`libstdc++` -> `Rpm_libstdc_2b_2b`), injective and always a
+valid identifier. All values reach recipe source through `repr()`.
