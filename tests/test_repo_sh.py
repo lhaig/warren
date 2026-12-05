@@ -43,3 +43,52 @@ def test_repo_cvc_puts_usr_bin_before_usr_sbin_in_path(tmp_path):
     parts = out.stdout.strip().split(":")
     assert parts[0] == "/usr/bin"
     assert parts.index("/usr/bin") < parts.index("/usr/sbin")
+
+
+def test_render_config_as_root_hands_rewritten_files_to_the_owner(tmp_path):
+    # install-root.sh runs as root; the component dirs it re-creates must
+    # go back to $BOOT's owner or the uid-501 stages cannot replace them.
+    src = tmp_path / "src"
+    for d in ("arch", "use", "site", "components/base", "components/invariant"):
+        (src / "config" / d).mkdir(parents=True)
+    boot = tmp_path / "boot"
+    (boot / "etc").mkdir(parents=True)
+    (boot / "etc" / "password").write_text("pw\n")
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    log = tmp_path / "chown.log"
+    (fakebin / "id").write_text("#!/bin/sh\necho 0\n")
+    (fakebin / "chown").write_text('#!/bin/sh\necho "$@" >> "%s"\n' % log)
+    for f in ("id", "chown"):
+        (fakebin / f).chmod(0o755)
+    env = dict(os.environ, BOOT=str(boot), SRC=str(src),
+               REPO_LIB=os.path.join(HERE, "lib", "repo.sh"),
+               PATH="%s:%s" % (fakebin, os.environ["PATH"]))
+    subprocess.run(["bash", "-c", '. "$REPO_LIB" && repo_render_config'],
+                   env=env, check=True, capture_output=True)
+    st = os.stat(boot)
+    args = log.read_text().split()
+    assert "-R" in args and "%d:%d" % (st.st_uid, st.st_gid) in args
+    assert str(boot / "etc") in args and str(boot / "home") in args
+
+
+def test_render_config_as_non_root_does_not_chown(tmp_path):
+    src = tmp_path / "src"
+    for d in ("arch", "use", "site", "components/base", "components/invariant"):
+        (src / "config" / d).mkdir(parents=True)
+    boot = tmp_path / "boot"
+    (boot / "etc").mkdir(parents=True)
+    (boot / "etc" / "password").write_text("pw\n")
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    log = tmp_path / "chown.log"
+    (fakebin / "id").write_text("#!/bin/sh\necho 501\n")
+    (fakebin / "chown").write_text('#!/bin/sh\necho "$@" >> "%s"\n' % log)
+    for f in ("id", "chown"):
+        (fakebin / f).chmod(0o755)
+    env = dict(os.environ, BOOT=str(boot), SRC=str(src),
+               REPO_LIB=os.path.join(HERE, "lib", "repo.sh"),
+               PATH="%s:%s" % (fakebin, os.environ["PATH"]))
+    subprocess.run(["bash", "-c", '. "$REPO_LIB" && repo_render_config'],
+                   env=env, check=True, capture_output=True)
+    assert not log.exists()

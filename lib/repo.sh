@@ -101,6 +101,11 @@ RC
     chmod 600 "$BOOT/conaryrc" "$BOOT/serverrc"
     mkdir -p "$BOOT/home"
     ln -sfn ../conaryrc "$BOOT/home/.conaryrc"
+    # A root run (install-root.sh) re-creates these; hand them back to the
+    # owner of $BOOT so the non-root stages can replace them next time.
+    if [ "$(id -u)" = 0 ]; then
+        chown -R -h "$(stat -c %u:%g "$BOOT")" "$BOOT/etc" "$BOOT/home"
+    fi
 }
 
 # repo_init: create the layout, render the config, create the user (once)
