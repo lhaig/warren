@@ -32,8 +32,8 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
 
     # tests (offline; build tiny rpms with rpmbuild) and lint
     devenv/run sh -c 'cd /distro && python3 -m pytest -q tests'
-    devenv/run python3 -m pyflakes /distro/closure.py /distro/manifest.py /distro/capsules.py /distro/make-capsules.py /distro/capsule_state.py /distro/depproof.py /distro/conary_state.py /distro/resolve_deps.py /distro/tests
-    shellcheck -x fetch-rpms.sh commit-capsules.sh commit-conary.sh check-conary.sh dep-proof.sh lib/repo.sh        # on the host, shellcheck is not in the container
+    devenv/run python3 -m pyflakes /distro/closure.py /distro/manifest.py /distro/capsules.py /distro/make-capsules.py /distro/capsule_state.py /distro/depproof.py /distro/conary_state.py /distro/group_state.py /distro/resolve_deps.py /distro/tests
+    shellcheck -x fetch-rpms.sh commit-capsules.sh commit-conary.sh commit-group.sh check-conary.sh dep-proof.sh lib/repo.sh        # on the host, shellcheck is not in the container
 
 ## Files
 
@@ -47,6 +47,7 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
 - `commit-capsules.sh WORKDIR`, `lib/repo.sh`, `capsule_state.py`: the repository stage (below).
 - `dep-proof.sh WORKDIR`, `depproof.py`: the dependency proof (below).
 - `commit-conary.sh WORKDIR`, `check-conary.sh`, `conary_state.py`, `resolve_deps.py`, `recipes/conary/conary.recipe`: conary as a source-built trove (below).
+- `commit-group.sh WORKDIR`, `group_state.py`: the generated `group-bootstrap` group (below).
 - `tests/`: pytest tests (`-m "not slow"` skips the ones that start a server).
 
 ## Manifest
@@ -315,7 +316,7 @@ conary checkout (`/src`), onto the label next to the capsules.
   on the version only: a changed recipe at the same commit is skipped, so
   commit a Conary change or reset the repository.
 - **Capsule check**: `capsule_state.py verify` accepts the non-capsule troves
-  of `capsule_state.NON_CAPSULE` (conary; 4.7 adds its group) and does not
+  of `capsule_state.NON_CAPSULE` (conary and group-bootstrap) and does not
   count them, so a rerun of `commit-capsules.sh` still ends with 220
   capsules.
 
@@ -372,3 +373,73 @@ package, with an empty environment except
 `PYTHONPATH=$BOOT/smoke/usr/lib64/python3.15/site-packages`:
 `python3 $BOOT/smoke/usr/bin/conary --version`, and the `__file__` of
 `conary` and `conary.lib.ext.streams`, which must be under the scratch tree.
+
+## The group (commit-group.sh, group_state.py)
+
+    devenv/run bash /distro/commit-group.sh /distro/work
+
+Generates, commits and cooks `group-bootstrap` on the label: one `r.add` per
+manifest line (220) plus `conary`.
+
+- **Generated, not tracked.** The recipe is written to
+  `work/group-bootstrap/group-bootstrap.recipe` (`group_state.py render`, a
+  deterministic function of `work/manifest.tsv`, conary's version and the
+  label). US-006 names a tracked `recipes/group-bootstrap/`; the manifest it
+  comes from is untracked, FR-10 puts generated artefacts in the ignored
+  `work/`, and `lib/repo.sh` never writes tracked files under `/distro`, so
+  the file is generated into `work/` like the capsule recipes. The generator
+  and its tests are the tracked part.
+- **Members, pinned.** `r.add('NAME', 'LABEL/UPSTREAM-VERSION')`: the version
+  the capsule has on the label (the manifest version mapped by
+  `capsules.conary_version`), not the full version, so a resync (source count
+  bumped) still matches. `conary` is pinned to the conary on the label; the
+  stage reads it from the label (`group_state.py conary`) and fails with "run
+  commit-conary.sh first" if there is none. It is not derived from the
+  checkout's `HEAD`, which can be ahead of the cooked conary (prds-only
+  commits); the stage warns when they differ. Several conaries on the label:
+  the `HEAD` one if it is cooked, otherwise an error.
+- **Version.** `fc45_<12 hex>`: SHA-256 of the recipe text with a placeholder
+  version, so members, settings, exceptions and the generator output are all
+  covered, and the digest is over sorted members (Python 3 hash order is
+  random). Same content: same version, the stage prints `skip` (and still
+  verifies the members). Any change: `resync` (check out, replace the recipe,
+  commit, cook). A fresh repository does `newpkg`, commit, cook. A stop
+  between commit and cook resumes with the cook (`plan`: skip, cook, resync,
+  full, as for the capsules).
+- **Settings, and why.** `GroupRecipe` is an image group, so its `autoResolve`
+  defaults to on, and an autoResolve group runs `resolveGroupDependencies`
+  (quietly adding providers from the label) and skips the closure check. The
+  recipe therefore sets the class attributes `autoResolve = False`,
+  `depCheck = True`, `checkPathConflicts = True`,
+  `checkOnlyByDefaultDeps = True` (every member is byDefault) and
+  `clearBuildReqs()` (the default build requirements bash, coreutils, python
+  ... are not in the repository). The cook log must say `Checking for
+  dependency closure...`, never `Resolving dependencies...` (a test asserts
+  it). The check ignores the `abi` and `rpmlib` classes only, like the
+  client. `checkPathConflicts` is never switched off; a path exception would
+  be `PATH_CONFLICT_EXCEPTIONS` in `group_state.py` (path regexp -> reason,
+  rendered as `r.PathConflicts(exceptions=...)` with the reason as a
+  comment); there is none. The later `conary update` checks conflicts itself,
+  so an exception here would not weaken FR-7, but there should be none.
+- **Verify.** After the cook,
+  `conary rq group-bootstrap=localhost@bootstrap:fc45 --troves` lists the
+  group and its members (`name=version-source-build`, two-space indent, no
+  components); `group_state.py verify` requires exactly the manifest names
+  plus conary at the pinned versions and prints
+  `group-bootstrap members: 221 (220 capsules + conary)`. Warnings in the
+  cook log are counted per class (`capsule_state.py warnings`).
+- **NON_CAPSULE.** `capsule_state.NON_CAPSULE` is `{conary, group-bootstrap}`:
+  `commit-capsules.sh`'s verify does not count or report them.
+- Log: `$BOOT/logs/group.log`. Tests: `tests/test_group_state.py` (generator,
+  AST shape, digest, plan, verify) and `tests/test_commit_group.py` (slow:
+  tiny capsules, cook, skip, resync, an unresolved dependency fails the cook).
+
+### Result on the 220 capsules (task 4.7)
+
+The cook stops at the dependency check: `Group group-bootstrap has unresolved
+dependencies` for 12 troves, 26 requirements (14 `rpm:`, 7 `python:`, 4
+`soname:`, 1 `file:`). The stage exits 1 and commits no group binary. See the
+task report for the list. A one-off diagnostic cook of the same recipe with
+`depCheck = False`, to a local changeset only (nothing committed), reaches the
+path-conflict check and finds one conflicting set: `/usr/bin/rpm2cpio`, in
+`conary:runtime` and `rpm:rpm`.

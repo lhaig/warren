@@ -149,10 +149,26 @@ def test_cli_verify_accepts_conary_by_default_and_reports_other_extras(
     assert capsule_state.main(["verify", str(m), LABEL]) == 0
     assert "capsule troves on %s: 1, manifest lines: 1" % LABEL \
         in capsys.readouterr().out
-    text += "group-bootstrap=%s/1-1-1\n" % LABEL
+    text += "intruder=%s/1-1-1\n" % LABEL
     monkeypatch.setattr("sys.stdin", io.StringIO(text))
     assert capsule_state.main(["verify", str(m), LABEL]) == 1
-    assert "extra: group-bootstrap" in capsys.readouterr().err
+    assert "extra: intruder" in capsys.readouterr().err
     monkeypatch.setattr("sys.stdin", io.StringIO(text))
-    assert capsule_state.main(["verify", str(m), LABEL,
-                               "group-bootstrap"]) == 0
+    assert capsule_state.main(["verify", str(m), LABEL, "intruder"]) == 0
+
+
+def test_group_bootstrap_is_a_non_capsule_trove():
+    assert "group-bootstrap" in capsule_state.NON_CAPSULE
+    assert "conary" in capsule_state.NON_CAPSULE
+
+
+def test_cli_verify_accepts_the_cooked_group_by_default(
+        tmp_path, capsys, monkeypatch):
+    import io
+    m = tmp_path / "manifest.tsv"
+    manifest.write_manifest([E("a")], m)
+    text = rq("a=%s/1.0-1-1" % LABEL, "group-bootstrap=%s/fc45_x-1-1" % LABEL)
+    monkeypatch.setattr("sys.stdin", io.StringIO(text))
+    assert capsule_state.main(["verify", str(m), LABEL]) == 0
+    assert "capsule troves on %s: 1, manifest lines: 1" % LABEL \
+        in capsys.readouterr().out

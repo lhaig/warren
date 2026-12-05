@@ -29,9 +29,9 @@ import sys
 import capsules
 import manifest
 
-# Troves on the label that are not capsules: conary (task 4.6); task 4.7 adds
-# its group.  verify neither counts nor reports them.
-NON_CAPSULE = frozenset({"conary"})
+# Troves on the label that are not capsules: conary (commit-conary.sh) and the
+# group (commit-group.sh).  verify neither counts nor reports them.
+NON_CAPSULE = frozenset({"conary", "group-bootstrap"})
 
 LINE_RE = re.compile(r"^(?P<name>[^=\s]+)=(?P<label>[^/\s]+)/(?P<ver>\S+)$")
 WARNING_RE = re.compile(r"^warning: ([A-Za-z0-9_]+): ")
