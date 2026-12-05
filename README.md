@@ -334,7 +334,7 @@ installs the whole package, `.py` and `.so`, into one directory,
 `/usr/lib64/python3.15/site-packages/conary` (Fedora's sitearch, which is where
 the python3 capsules put theirs; `check-conary.sh` asserts that
 `python3-libs:rpm` owns that directory). Also installed: `/usr/bin/conary`,
-`cvc`, `conary-debug`, `ccs2tar`, `dbsh`, `rpm2cpio`, `/etc/conary` (config,
+`cvc`, `conary-debug`, `ccs2tar`, `dbsh` (not `rpm2cpio`: the recipe removes it, the rpm capsule owns `/usr/bin/rpm2cpio`), `/etc/conary` (config,
 macros, arch/use/components/site, keyrings as initial contents),
 `/usr/libexec/conary/perlreqs.pl`, `/usr/lib64/conary/filename_wrapper.so`,
 `/usr/share/conary`, man pages, docs. Components `:python :runtime :config

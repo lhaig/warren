@@ -110,6 +110,18 @@ def test_tracked_recipe_has_only_placeholders():
     compile(out, "conary.recipe", "exec")
 
 
+def test_recipe_removes_rpm2cpio():
+    """/usr/bin/rpm2cpio path-conflicts with the rpm capsule's own."""
+    import os
+    path = os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "recipes", "conary", "conary.recipe")
+    with open(path) as fh:
+        text = fh.read()
+    assert "r.Remove('%(bindir)s/rpm2cpio')" in text
+    # the removal comes after the install that creates the file
+    assert text.index("r.MakeInstall") < text.index("rpm2cpio")
+
+
 # ---- the plan --------------------------------------------------------------
 
 V = "2.5.9_git" + HASH

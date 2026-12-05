@@ -61,6 +61,17 @@ for c in $(repo_conary rq conary --components --labels | sed -n 's/^ *\(conary:[
     printf '%s %s files\n' "$c" "$(repo_conary rq "$c" --ls | wc -l)"
 done
 
+# /usr/bin/rpm2cpio belongs to the rpm capsule; conary must not ship it
+for c in $(repo_conary rq conary --components --labels | sed -n 's/^ *\(conary:[a-z]*\)=.*/\1/p'); do
+    # Capture first: grep -q exits on the first match and the SIGPIPE to
+    # conary would make the pipeline fail under pipefail, hiding the match.
+    listing=$(repo_conary rq "$c" --ls)
+    if grep '/rpm2cpio$' <<<"$listing" >/dev/null; then
+        echo "$c still ships rpm2cpio (path conflict with rpm:rpm)" >&2
+        status=1
+    fi
+done
+
 echo "== smoke"
 repo_conary changeset conary "$T/conary.ccs" > "$T/changeset.log" 2>&1
 rm -rf "$BOOT/smoke"

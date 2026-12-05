@@ -33,6 +33,10 @@ class Conary(CPackageRecipe):
                   'lib=%(lib)s ')
         r.Make(mkargs)
         r.MakeInstall(mkargs)
+        # the rpm capsule installs its own /usr/bin/rpm2cpio and the group
+        # checks path conflicts; conary's script (an older, python one) is
+        # not used by conary, cvc or this recipe
+        r.Remove('%(bindir)s/rpm2cpio')
         # keyrings are binary data, not text config
         r.Config(exceptions=r'%(sysconfdir)s/conary/(pubring|trustdb)\.gpg')
         r.InitialContents(r'%(sysconfdir)s/conary/(pubring|trustdb)\.gpg')
