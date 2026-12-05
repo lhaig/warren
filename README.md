@@ -513,3 +513,120 @@ the trove records.
 
 Result: install 16 s, root 664 MB (`du -sxh /build/root`).
 Tests: `tests/test_root_checks.py`, `tests/test_install_root_sh.py`.
+
+## The disk image (make-image.sh, image_plan.py)
+
+Task 4.9 (US-007, FR-8). `make-image.sh` turns the installed root into a raw
+GPT disk image that boots with systemd-boot on aarch64 UEFI. It needs root and
+uses no loop devices and no mounts:
+
+    devenv/run --root bash /distro/make-image.sh [ROOT [IMAGE [SIZE]]] </dev/null
+
+Defaults: `ROOT=/build/root`, `IMAGE=/build/image.raw`, `SIZE=6G` (`<n>M` or
+`<n>G`; it must hold 513 MiB + the root + 25% + 256 MiB). The image is copied
+to `work/image.raw` (and the identifiers to `work/image.env`, which 4.10
+reads) owned by the owner of `/build`, so uid 501 can replace it. The script
+is rerunnable: `/build/image-work` is reset each time (`lib/root_guard.sh`,
+nothing else is removed) and staging is deleted on exit (`KEEP_STAGING=1` keeps
+it). Build on `/build` only, never on the case-insensitive `/src` or `/distro`.
+
+**ROOT is never modified.** The PRD says `/build/root/etc/fstab`; instead the
+root is copied (`cp -a`: hardlinks, xattrs, owners, file capabilities) to
+`/build/image-work/staging` and the image-specific files are written there, so
+`/build/root` stays the verified product of `conary update` (US-006). Proof
+printed by check 9: a manifest of every path with size, mode, owner, type and
+link target (no atime or mtime) taken before and after is identical, and the
+file capabilities are the same in ROOT and staging.
+
+**Layout** (`sfdisk`, GPT, all offsets MiB aligned; `sfdisk --dump` is printed):
+
+| partition | start | size | type GUID | content |
+|---|---|---|---|---|
+| 1 | 1 MiB | 512 MiB | `C12A7328-F81F-11D2-BA4B-00A0C93EC93B` (ESP) | vfat (FAT32), mounted at `/boot` |
+| 2 | 513 MiB | rest, to the last whole MiB | `B921B045-1DF0-41C3-AF44-4C6F280D3FAE` (Linux root, aarch64) | ext4, `/` |
+
+The UUIDs (ext4 UUID, vfat volume id, both PARTUUIDs) are generated up front
+and passed to `mkfs.ext4 -U`, `mkfs.vfat -i` and `sfdisk`; they are in
+`image.env`. The partition geometry is read back from `sfdisk --json` and never
+computed by hand. The ext4 filesystem is built into a separate `root.img`
+(`mkfs.ext4 -d staging`), the ESP into `esp.img` (`mkfs.vfat`, `mmd`, `mcopy`),
+and both are `dd`ed into the image at the partition offsets
+(`conv=notrunc,sparse`).
+
+**ESP**: `/EFI/BOOT/BOOTAA64.EFI` (the root's `systemd-bootaa64.efi`),
+`/vmlinuz` (the kernel's EFI zboot image from `/lib/modules/<kver>/vmlinuz`;
+the rpm's `/boot` files are `%ghost` and `/boot` is empty), `/initramfs.img`,
+`/loader/loader.conf` (`default conary-bootstrap.conf`, `timeout 0`) and
+`/loader/entries/conary-bootstrap.conf`:
+`options root=PARTUUID=<partition 2> rootfstype=ext4 rw console=ttyAMA0 selinux=0 systemd.firstboot=off`.
+`systemd.firstboot=off` is needed: systemd-firstboot would prompt for locale,
+timezone and root password on the serial console on the first boot (empty
+machine-id, root `!unprovisioned`) and wait for input. The kernel version is
+the one directory of `/lib/modules` that holds `vmlinuz`; none or several is an
+error.
+
+**Staging changes**: real `/dev/null`, `zero`, `urandom` nodes (see the finding
+below); empty `/etc/machine-id` (the id baked at install time must not be shared
+by every VM; systemd makes one at boot); `/etc/fstab` (`UUID=<ext4> / ext4
+defaults 0 1`, `UUID=XXXX-XXXX /boot vfat umask=0077,nofail 0 0`: passno 0
+because `fsck.vfat` is not in the image, `nofail` so a damaged ESP cannot stop
+the boot); `/etc/cloud/cloud.cfg.d/90-datasource.cfg` with
+`datasource_list: [ NoCloud, None ]`.
+
+**Initramfs**: built by the root's own dracut (111-5.fc45) in a chroot of
+staging: `dracut --no-hostonly --kver <kver> --add-drivers "virtio_net vfat" -f`
+(44 MiB). `/proc` and `/sys` cannot be mounted in the container, so dracut
+prints "/proc/ is not mounted" and only the systemd-modules-load module loses
+its `modules-load.d` scan (process substitution needs `/proc/self/fd`); nothing
+is needed from it to boot. The container's dracut with `--sysroot` was tried
+and fails (its zstd binary does not match its library: "incorrect library
+version"), so `lsinitrd` is also run inside the chroot. `virtio_blk`,
+`virtio_pci` and `ext4` are built into the kernel (`modules.builtin`, checked);
+`virtio_net` and `vfat`/`fat` are in the initramfs as `.ko.xz`. `isofs` (for a
+cidata ISO) is in the root's kernel-modules-core. dracut's output and tmp
+files are moved out of staging before `mkfs.ext4`.
+
+**Checks** (all printed, exit 1 if any fails; `/build/image-work/checks.log`):
+1. `sfdisk --dump` and `image_plan.py check-table`: label gpt, both type GUIDs,
+   both PARTUUIDs, 512 MiB ESP, root to the end;
+2. `fsck.ext4 -fn` on the root filesystem;
+3. ext4 UUID and vfat volume id as generated; `mdir` of the ESP holds all five files;
+4. the loader entry read back with `mtype`: `root=PARTUUID` equals partition 2
+   of the image, `console=ttyAMA0`, `selinux=0`;
+5. fstab, `90-datasource.cfg`, `/etc/machine-id` and `/dev/null` read from the
+   built `root.img` with `debugfs` (not from staging);
+6. `lsinitrd` summary and the built-in drivers;
+7. no credentials: no `ssh_host_*` in `/etc/ssh` of the built filesystem, no
+   `authorized_keys`, `id_*`, `/root/.ssh`, `/var/lib/cloud/instance*`, no
+   `PRIVATE KEY` in `/etc`, `/root`, `/home`, root's shadow field starts with `!` or `*`;
+8. the two partitions inside `image.raw` are byte-identical to `esp.img` and
+   `root.img` (`cmp`), and `fsck.ext4 -fn image.raw?offset=` is clean;
+9. ROOT unchanged (above).
+
+**Access and security decisions.** No root password: root stays locked
+(`root:!unprovisioned:`); no autologin; no ssh host keys baked in (sshd's
+keygen units create them at first boot, seen in the exploratory boot); no
+authorized keys or users from the build host. Lima gets its user and key from
+cloud-init NoCloud (cidata disk). For QEMU debugging in 4.10 the only opt-in is
+`DEBUG_SHELL=1`, which adds `systemd.debug_shell=ttyAMA0` to the loader entry
+(a root shell on the serial console, no authentication): never for an image
+that is shipped or shared. The serial getty's login prompt is still there but
+no account can log in without cloud-init or the debug shell.
+
+**Finding about the install root.** `/build/root/dev/null` is a 16-byte
+regular file, not a device (conary laid down the rpm payload entry). Inside a
+chroot, `>/dev/null` then truncates a plain file. The image's staging tree gets
+real nodes; `/build/root` itself is left alone. Someone should decide whether
+Conary's capsule install should create the node (4.10 or later).
+
+**Result** (task 4.9, 6 GiB image): about 14 s wall time; image 6.0 GiB apparent,
+714 MiB allocated on `/build`, 820 MiB in the container's view of
+`work/image.raw` (the copy across the macOS bind mount is `cp --sparse=always`;
+on the host `du` reports 4.5 GiB allocated, the mount does not keep it sparse).
+Exploratory boot (qemu 11 `-M virt -accel hvf -cpu host`, edk2 code fd,
+`-snapshot`): firmware, systemd-boot, kernel, initramfs, root, `/boot` mount
+and the serial login prompt were reached in about 6 s; `systemd-logind` failed
+to start repeatedly (not diagnosed, for 4.10) and cloud-init warned that it
+could not restart networkd or set the hostname without a datasource.
+Tests: `tests/test_image_plan.py` (pure parts), `tests/test_make_image_sh.py`
+(argument and guard checks).
