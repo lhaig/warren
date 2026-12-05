@@ -45,6 +45,11 @@ python3 "$PLAN" size-bytes "$SIZE" > /dev/null || exit 2
 case $ROOT in /*) ;; *) die "ROOT must be an absolute path" ;; esac
 case $IMAGE in /*) ;; *) die "IMAGE must be an absolute path" ;; esac
 ROOT=$(realpath -- "$ROOT")
+# the default root must be one install-root.sh finished (ROOT.ok); an explicit
+# ROOT is the caller's business unless REQUIRE_ROOT_OK=1
+if root_ok_needed "$ROOT"; then
+    root_ok_require "$ROOT" || exit 2
+fi
 IMGDIR=$(dirname -- "$IMAGE")
 [ -d "$IMGDIR" ] || die "no directory $IMGDIR"
 IMGDIR=$(realpath -- "$IMGDIR")

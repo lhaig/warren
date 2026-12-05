@@ -48,3 +48,25 @@ root_prepare() {
     fi
     mkdir -p -- "$root"
 }
+
+# Completion marker: ROOT.ok, a sibling of ROOT (never inside it, so it is
+# not in the image).  install-root.sh removes it before it touches ROOT and
+# writes it only after every check passed; make-image.sh refuses the default
+# root without it, so a half-installed root is never imaged.
+root_ok_clear() { rm -f -- "$1.ok"; }
+root_ok_set() { : > "$1.ok"; }
+# Is the marker required for ROOT?  REQUIRE_ROOT_OK=1/0 decides; unset, only
+# the default /build/root needs it.
+root_ok_needed() {
+    case "${REQUIRE_ROOT_OK:-}" in
+        1) return 0 ;;
+        0) return 1 ;;
+    esac
+    [ "$1" = /build/root ]
+}
+root_ok_require() {
+    if [ ! -f "$1.ok" ]; then
+        echo "root: no completion marker $1.ok: $1 is missing or half-installed (run install-root.sh)" >&2
+        return 1
+    fi
+}

@@ -77,3 +77,27 @@ def test_refuses_to_run_as_non_root(root, tmp_path):
     assert r.returncode == 2 and "run as root" in r.stderr
     assert not (tmp_path / "image-work").exists()
     assert not (tmp_path / "image.raw").exists()
+
+
+def run_env(env, *args):
+    return subprocess.run(["bash", SCRIPT, *map(str, args)],
+                          capture_output=True, text=True,
+                          env=dict(os.environ, **env))
+
+
+def test_default_root_needs_the_completion_marker(root, tmp_path):
+    r = run_env({"REQUIRE_ROOT_OK": "1"}, root, tmp_path / "image.raw")
+    assert r.returncode == 2 and "root.ok" in r.stderr
+    assert not (tmp_path / "image-work").exists()
+
+
+def test_marker_present_passes_the_marker_check(root, tmp_path):
+    (tmp_path / "root.ok").write_text("")
+    r = run_env({"REQUIRE_ROOT_OK": "1"}, root, tmp_path / "image.raw")
+    # past the marker, stopped later by the non-root check
+    assert "root.ok" not in r.stderr and "run as root" in r.stderr
+
+
+def test_explicit_root_needs_no_marker_by_default(root, tmp_path):
+    r = run_env({}, root, tmp_path / "image.raw")
+    assert "root.ok" not in r.stderr

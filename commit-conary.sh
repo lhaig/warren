@@ -56,8 +56,8 @@ do_one() {
     git -C "$SRC" archive --format=tar --prefix="conary-$version/" HEAD |
         gzip -n > "$OUT/$tarball.part" &&
         mv "$OUT/$tarball.part" "$OUT/$tarball" || return 1
-    python3 "$STATE" render "$TEMPLATE" "$version" > "$OUT/conary.recipe" ||
-        return 1
+    python3 "$STATE" render "$TEMPLATE" "$version" > "$OUT/conary.recipe.part" &&
+        mv "$OUT/conary.recipe.part" "$OUT/conary.recipe" || return 1
     rm -rf "$dir"
     case $action in
     full)

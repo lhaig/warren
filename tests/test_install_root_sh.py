@@ -2,6 +2,8 @@
 import os
 import subprocess
 
+import pytest
+
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(HERE, "lib", "root_guard.sh")
 
@@ -90,3 +92,54 @@ def test_refuses_a_dangling_symlink(tmp_path):
     assert r.returncode == 1
     assert "symlink" in r.stderr
     assert not (tmp_path / "nowhere").exists()
+
+
+# --- completion marker: a half-installed root is never imaged ----------------
+
+def ok_call(fn, root):
+    return subprocess.run(
+        ["bash", "-c", '. "$1" && "$2" "$3"', "x", LIB, fn, str(root)],
+        capture_output=True, text=True)
+
+
+def test_marker_is_a_sibling_of_root(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    assert ok_call("root_ok_set", root).returncode == 0
+    assert (tmp_path / "root.ok").exists() and not any(root.iterdir())
+    assert ok_call("root_ok_require", root).returncode == 0
+    assert ok_call("root_ok_clear", root).returncode == 0
+    assert not (tmp_path / "root.ok").exists()
+    r = ok_call("root_ok_require", root)
+    assert r.returncode == 1 and "root.ok" in r.stderr
+    # clearing an absent marker is fine
+    assert ok_call("root_ok_clear", root).returncode == 0
+
+
+def test_install_root_clears_before_prepare_and_sets_after_checks():
+    """install-root.sh wires the marker: cleared first, set only when no check failed."""
+    src = open(os.path.join(HERE, "install-root.sh")).read()
+    clear = src.index('root_ok_clear "$ROOT"')
+    prep = src.index('root_prepare "$ROOT" "$force"')
+    fail_exit = src.index('if [ "$failed" -ne 0 ]')
+    set_ = src.index('root_ok_set "$ROOT"')
+    assert clear < prep < fail_exit < set_
+    assert src.count("root_ok_set") == 1
+    # nothing exits successfully between the failure branch and the marker
+    assert src[fail_exit:set_].count("exit 0") == 0
+
+
+@pytest.mark.parametrize("root,require,needed", [
+    ("/build/root", None, True),    # the default root: run-proof's image stage
+    ("/build/root", "0", False),
+    ("/other/root", None, False),
+    ("/other/root", "1", True),
+])
+def test_root_ok_needed_defaults_to_the_default_root(root, require, needed):
+    env = dict(os.environ)
+    env.pop("REQUIRE_ROOT_OK", None)
+    if require is not None:
+        env["REQUIRE_ROOT_OK"] = require
+    r = subprocess.run(["bash", "-c", '. "$1" && root_ok_needed "$2"', "x", LIB, root],
+                       env=env, capture_output=True, text=True)
+    assert (r.returncode == 0) == needed, r.stderr

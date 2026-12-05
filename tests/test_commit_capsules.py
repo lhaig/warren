@@ -232,9 +232,22 @@ def test_commit_conary_cooks_once_then_skips(tmp_path):
     tarballs = list((work / "conary").glob("conary-2.5.*_git*.tar.gz"))
     assert len(tarballs) == 1
     assert "@" not in (work / "conary" / "conary.recipe").read_text()
+    assert not list((work / "conary").glob("*.part"))
     assert no_listener(port)
 
     second = stage()
     assert second.returncode == 0, second.stdout + second.stderr
     assert "skip, conary=" in second.stdout
     assert no_listener(port)
+
+
+def test_commit_conary_writes_the_recipe_through_a_part_file():
+    """The recipe is rendered to conary.recipe.part and renamed only when the
+    render succeeded, so a failing render keeps the previous recipe."""
+    src = open(os.path.join(HERE, "commit-conary.sh")).read()
+    render = src.index('conary_state.py" render') if 'conary_state.py" render' in src \
+        else src.index('"$STATE" render')
+    line = src[render:src.index("\n", src.index("mv ", render))]
+    assert '> "$OUT/conary.recipe.part"' in line
+    assert 'mv "$OUT/conary.recipe.part" "$OUT/conary.recipe"' in line
+    assert '&&' in line and '> "$OUT/conary.recipe" ' not in line

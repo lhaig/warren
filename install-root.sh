@@ -19,6 +19,8 @@
 #   5. chroot conary --version prints the version, chroot conary query lists
 #      manifest lines + 2 troves
 # Every check is run and printed; the exit status is 1 if any failed.
+# On success it writes the marker $ROOT.ok (removed first thing on every run);
+# make-image.sh needs it.
 # Log: $BOOT/logs/install-root.log (the install), install-root-checks.log.
 set -euo pipefail
 
@@ -48,6 +50,8 @@ LOG=$BOOT/logs/install-root.log
 CLOG=$BOOT/logs/install-root-checks.log
 GROUP=group-bootstrap
 
+# a failed or interrupted install must not leave a root that looks complete
+root_ok_clear "$ROOT"
 root_prepare "$ROOT" "$force"
 
 repo_init
@@ -128,4 +132,5 @@ if [ "$failed" -ne 0 ]; then
     echo "install-root: $failed check(s) FAILED, log $CLOG" >&2
     exit 1
 fi
+root_ok_set "$ROOT"
 echo "install-root: all checks passed (install ${elapsed}s)"

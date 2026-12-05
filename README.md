@@ -33,7 +33,7 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
     # tests (offline; build tiny rpms with rpmbuild) and lint
     devenv/run sh -c 'cd /distro && python3 -m pytest -q tests'
     devenv/run python3 -m pyflakes /distro/closure.py /distro/manifest.py /distro/capsules.py /distro/make-capsules.py /distro/capsule_state.py /distro/depproof.py /distro/conary_state.py /distro/group_state.py /distro/resolve_deps.py /distro/tests
-    shellcheck -x fetch-rpms.sh commit-capsules.sh commit-conary.sh commit-group.sh check-conary.sh dep-proof.sh lib/repo.sh        # on the host, shellcheck is not in the container
+    shellcheck -x run-proof.sh fetch-rpms.sh commit-capsules.sh commit-conary.sh commit-group.sh check-conary.sh dep-proof.sh lib/repo.sh        # on the host, shellcheck is not in the container
 
 ## Files
 
@@ -49,6 +49,7 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
 - `commit-conary.sh WORKDIR`, `check-conary.sh`, `conary_state.py`, `resolve_deps.py`, `recipes/conary/conary.recipe`: conary as a source-built trove (below).
 - `commit-group.sh WORKDIR`, `group_state.py`: the generated `group-bootstrap` group (below).
 - `boot-vm.sh qemu|lima IMAGE`, `boot_check.py`: boot the image and check the selftest line, on the macOS host (below).
+- `run-proof.sh`: the whole proof in one command, on the macOS host (below).
 - `tests/`: pytest tests (`-m "not slow"` skips the ones that start a server).
 
 ## Manifest
@@ -782,3 +783,72 @@ no poweroff, a qemu that ignores TERM, SIGTERM to the script, the clone not the
 image, the exact-name stop and delete on every path), and the new
 `image_plan.py` pieces in `tests/test_image_plan.py`. Run with `shellcheck -x
 boot-vm.sh make-image.sh` on the host.
+
+
+## The one-command proof (run-proof.sh)
+
+Runs on the macOS host (bash 3.2 is enough), from this directory:
+
+    ./run-proof.sh                      # the nine stages, in order
+    ./run-proof.sh --clean              # reset the generated artefacts first
+    ./run-proof.sh --from image         # image and both boots
+    ./run-proof.sh --only group
+    ./run-proof.sh --clean --from fetch
+
+The conary checkout is `CONARY_SRC` (default `../conary`, must hold
+`devenv/run`). `DEVENV` and `BOOT_VM` replace `devenv/run` and `boot-vm.sh`
+(the tests use stubs). Container stages run as `devenv/run [--root] ... </dev/null`
+from the checkout, the boot stages on the host.
+
+| # | stage | command |
+|---|-------|---------|
+| 1 | `fetch` | `devenv/run bash /distro/fetch-rpms.sh /distro/roots.txt /distro/work` |
+| 2 | `recipes` | `devenv/run python3 /distro/make-capsules.py /distro/work` |
+| 3 | `repo` | `devenv/run bash /distro/commit-capsules.sh /distro/work` |
+| 4 | `conary` | `devenv/run bash /distro/commit-conary.sh /distro/work`, then `check-conary.sh` |
+| 5 | `group` | `devenv/run bash /distro/commit-group.sh /distro/work` |
+| 6 | `root` | `devenv/run --root bash /distro/install-root.sh /distro/work --force` |
+| 7 | `image` | `devenv/run --root bash /distro/make-image.sh` |
+| 8 | `boot-qemu` | `./boot-vm.sh qemu work/image.raw` |
+| 9 | `boot-lima` | `./boot-vm.sh lima work/image.raw` |
+
+Output: `PASS <stage> (<s>s)` per stage; the first failure prints
+`FAIL <stage> (rc=N)`, the last 40 log lines and the log path, runs nothing
+later and exits with that status. At the end a time table and the total, then
+`ALL STAGES PASSED` (exit 0). After `--from` or `--only` it prints
+`SELECTED STAGES PASSED: a..b` instead, never `ALL`. An unknown stage, a missing
+argument or `--from` with `--only` is a usage error (exit 2). Logs are
+`work/proof/logs/<n>-<stage>.log`, rewritten on each run.
+
+### Resume rules
+
+There are no skip markers: every stage script is idempotent or resumable, so
+running a stage again resumes or restarts it. `repo`, `conary` and `group` follow
+their plans and skip what is already committed. **Resume there is keyed on
+name=version**: after changing a recipe without changing its version, use
+`--clean`. The `conary` stage cooks `git archive HEAD` of the checkout:
+uncommitted changes are left out and the runner prints a warning. `root`
+always passes `--force`, `image` resets its work directory.
+
+`--clean` removes, under `work/` only, `rpms`, `rpms.new`, `manifest.tsv*`,
+`recipes`, `conary`, `group-bootstrap`, `image.raw*`, `image.env*`,
+`boot-*.log`, `lima-*.yaml`, `boot-lima-list-*.txt` and `proof`, and
+(`devenv/run --root`) `/build/bootstrap`, `/build/image-work` and
+`/build/image.raw`. `/build/root` is reset by stage 6. The dnf cache under
+`/build` is a cache and is kept. Other files in `work/` are never touched.
+It refuses to run unless `WORK` is this directory's `work/`.
+
+### Temp-then-rename audit
+
+A rerun must never use a half-written artefact.
+
+| stage | artefact | verdict |
+|-------|----------|---------|
+| fetch | `rpms.new`, `manifest.tsv.pending`, then renamed | ok |
+| recipes | recipes written to a temp file, `os.replace`; whole manifest validated first | ok |
+| repo | each commit is atomic on the server; the plan has four states | ok |
+| conary | tarball `.part` then `mv` (ok); `conary.recipe` was written in place, now `.part` then `mv` | fixed |
+| group | `.part` then `mv` | ok |
+| root | `/build/root` is built in place; `/build/root.ok` is removed first and written only after all 5 checks pass, `make-image.sh` refuses the default root without it | fixed |
+| image | `work/image.raw` and `image.env` are `.tmp` then `mv`; the two `mv` are not atomic together; `/build/image.raw` is rebuilt in place but only the copy in `work/` is used | ok |
+| boot | logs only | ok |
