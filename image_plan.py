@@ -9,6 +9,7 @@
   image_plan.py loader-conf
   image_plan.py loader-entry ROOT_PARTUUID [--debug-shell]
   image_plan.py datasource
+  image_plan.py selftest-unit | selftest-script | network-fallback | cloud-network
   image_plan.py check-table ESP_UUID ROOT_UUID < sfdisk-json
   image_plan.py partuuid N < sfdisk-json  -> PARTUUID of partition N (1 based)
   image_plan.py geometry < sfdisk-json    -> ESP_START ESP_SIZE ROOT_START ROOT_SIZE
@@ -31,6 +32,13 @@ SECTOR = 512
 MIB = 2048  # sectors
 ESP_MIB = 512
 ENTRY_NAME = "conary-bootstrap"
+RESULT_PREFIX = "BOOTSTRAP-SELFTEST"
+SELFTEST_SCRIPT = "/usr/libexec/bootstrap-selftest"
+SELFTEST_UNIT = "/usr/lib/systemd/system/bootstrap-selftest.service"
+SELFTEST_WANTS = "/etc/systemd/system/multi-user.target.wants/bootstrap-selftest.service"
+NETWORK_FALLBACK = "/etc/systemd/network/99-dhcp.network"
+CLOUD_NETWORK_CFG = "/etc/cloud/cloud.cfg.d/91-network.cfg"
+POWEROFF_CREDENTIAL = "bootstrap.selftest.poweroff"
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
                      r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
@@ -96,7 +104,9 @@ def loader_conf():
 
 def loader_entry(root_partuuid, debug_shell=False):
     opts = ["root=PARTUUID=" + _uuid(root_partuuid), "rootfstype=ext4", "rw",
-            "console=ttyAMA0", "selinux=0",
+            # the last console= that registers is /dev/console: ttyAMA0 under
+            # QEMU virt, hvc0 under vz (no PL011; Lima's serial log is hvc0)
+            "console=hvc0", "console=ttyAMA0", "selinux=0",
             # systemd-firstboot would prompt on the serial console
             "systemd.firstboot=off"]
     if debug_shell:
@@ -107,6 +117,91 @@ def loader_entry(root_partuuid, debug_shell=False):
 
 def datasource_cfg():
     return "datasource_list: [ NoCloud, None ]\n"
+
+
+def selftest_unit():
+    """The boot check, run once per boot after multi-user.target.
+
+    The Description must not contain the result prefix: systemd echoes it in
+    its "Starting ..." and "Finished ..." console lines.  No Before= or
+    Requires= and no wait for the system to settle: the unit is part of the
+    boot transaction, a wait would deadlock.  ImportCredential makes the
+    SMBIOS type 11 credential of the QEMU runner visible to the script.
+    """
+    return ("[Unit]\n"
+            "Description=Boot check of the conary bootstrap image\n"
+            "After=multi-user.target cloud-final.service\n"
+            "\n"
+            "[Service]\n"
+            "Type=oneshot\n"
+            "RemainAfterExit=yes\n"
+            "ImportCredential=bootstrap.selftest.*\n"
+            "ExecStart=%s\n"
+            "StandardOutput=journal\n"
+            "StandardError=journal\n"
+            "\n"
+            "[Install]\n"
+            "WantedBy=multi-user.target\n" % SELFTEST_SCRIPT)
+
+
+def selftest_script():
+    """Exactly one RESULT_PREFIX line on /dev/console and in the journal."""
+    return """#!/bin/bash
+# Written by make-image.sh.  Counts the troves of `conary query`, prints one
+# result line to /dev/console (serial log of both runners) and to stdout (the
+# journal), then powers off when the QEMU runner passed the credential.
+# The credential only triggers poweroff: it is tested for presence, its value
+# is never read or executed.
+set -u
+PREFIX=%(p)s
+
+say() {
+    printf '%%s\n' "$1" > /dev/console
+    printf '%%s\n' "$1"
+}
+
+failed=$(systemctl --failed --no-legend --plain 2> /dev/null | awk '{print $1}' | paste -sd, -)
+say "bootstrap-selftest: failed units: ${failed:-none}"
+
+rc=0
+# stdout only: warnings on stderr go to the journal, not into the count
+out=$(conary query) || rc=$?
+if [ "$rc" -ne 0 ]; then
+    say "$PREFIX FAIL conary query exited $rc"
+else
+    count=$(grep -c . <<< "$out") || count=0
+    if [ "$count" -eq 0 ]; then
+        say "$PREFIX FAIL conary query listed no troves"
+    else
+        say "$PREFIX OK troves=$count"
+    fi
+fi
+
+for dir in "${CREDENTIALS_DIRECTORY:-}" /run/credentials/@system; do
+    if [ -n "$dir" ] && [ -e "$dir/%(c)s" ]; then
+        systemctl poweroff --no-block
+        break
+    fi
+done
+exit 0
+""" % {"p": RESULT_PREFIX, "c": POWEROFF_CREDENTIAL}
+
+
+def network_fallback():
+    """Lowest priority DHCP on any Ethernet link (QEMU; Lima renames to eth0)."""
+    return ("# written by make-image.sh; a later, more specific file wins\n"
+            "[Match]\n"
+            "Type=ether\n"
+            "\n"
+            "[Network]\n"
+            "DHCP=yes\n")
+
+
+def cloud_network_cfg():
+    """cloud-init must render network config for networkd, not sysconfig."""
+    return ("system_info:\n"
+            "  network:\n"
+            "    renderers: [ 'networkd' ]\n")
 
 
 Result = collections.namedtuple(
@@ -174,9 +269,13 @@ def check_entry(entry, root_partuuid):
     if got.lower() != root_partuuid.lower():
         problems.append("loader entry root=PARTUUID=%s, partition 2 is %s"
                         % (got, root_partuuid))
-    for need in ("console=ttyAMA0", "selinux=0"):
-        if need not in entry.split():
+    words = entry.split()
+    for need in ("console=hvc0", "console=ttyAMA0", "selinux=0"):
+        if need not in words:
             problems.append("loader entry lacks " + need)
+    if ("console=hvc0" in words and "console=ttyAMA0" in words
+            and words.index("console=hvc0") > words.index("console=ttyAMA0")):
+        problems.append("loader entry: console=hvc0 must come before console=ttyAMA0")
     return problems
 
 
@@ -244,6 +343,12 @@ def main(argv):
             sys.stdout.write(loader_entry(a[0], bool(a[1:])))
         elif cmd == "datasource" and not a:
             sys.stdout.write(datasource_cfg())
+        elif cmd in ("selftest-unit", "selftest-script", "network-fallback",
+                     "cloud-network") and not a:
+            sys.stdout.write({"selftest-unit": selftest_unit,
+                              "selftest-script": selftest_script,
+                              "network-fallback": network_fallback,
+                              "cloud-network": cloud_network_cfg}[cmd]())
         elif cmd == "check-table" and len(a) == 2:
             r = check_table(sys.stdin.read(), *a)
             for p in r.problems:

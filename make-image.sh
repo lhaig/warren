@@ -128,6 +128,22 @@ mknod -m 666 "$STAGING"/dev/urandom c 1 9
 python3 "$PLAN" fstab "$ROOT_UUID" "$VFAT_FSTAB_ID" > "$STAGING"/etc/fstab
 mkdir -p "$STAGING"/etc/cloud/cloud.cfg.d
 python3 "$PLAN" datasource > "$STAGING"/etc/cloud/cloud.cfg.d/90-datasource.cfg
+# cloud-init renders network config for networkd; the fallback .network file
+# gives any Ethernet link DHCP when no cloud-init network config exists (QEMU)
+python3 "$PLAN" cloud-network > "$STAGING"/etc/cloud/cloud.cfg.d/91-network.cfg
+mkdir -p "$STAGING"/etc/systemd/network
+python3 "$PLAN" network-fallback > "$STAGING"/etc/systemd/network/99-dhcp.network
+# the package presets disable networkd (90-default.preset beats 90-systemd.preset)
+chroot "$STAGING" systemctl enable systemd-networkd.service > "$WORK/enable-networkd.log" 2>&1 ||
+    { cat "$WORK/enable-networkd.log" >&2; die "systemctl enable systemd-networkd failed"; }
+# the boot check (US-008): a unit and its script, added here and not by an
+# RPM, enabled by the wants link `systemctl enable` would make
+mkdir -p "$STAGING"/usr/libexec "$STAGING"/etc/systemd/system/multi-user.target.wants
+python3 "$PLAN" selftest-script > "$STAGING"/usr/libexec/bootstrap-selftest
+chmod 755 "$STAGING"/usr/libexec/bootstrap-selftest
+python3 "$PLAN" selftest-unit > "$STAGING"/usr/lib/systemd/system/bootstrap-selftest.service
+ln -s /usr/lib/systemd/system/bootstrap-selftest.service \
+    "$STAGING"/etc/systemd/system/multi-user.target.wants/bootstrap-selftest.service
 
 # --- 3 initramfs
 # The root's own dracut, in a chroot of staging: the same tools and version as
@@ -298,6 +314,48 @@ c9() {
     python3 "$PLAN" manifest-diff "$WORK/manifest.before" "$WORK/manifest.after" &&
         echo "$ROOT unchanged: $(wc -l < "$WORK/manifest.before") paths, same size, mode, owner, type, link, mtime"
 }
+c10() {
+    local p mode bad=0
+    # same LABEL PATH PLAN-COMMAND: the file read back from root.img is what the plan renders
+    same() {
+        if cmp <(rootfile "$2") <(python3 "$PLAN" "$3"); then
+            echo "$2 is the $3 text"
+        else
+            echo "$2 read back from root.img differs from '$3'"
+            bad=1
+        fi
+    }
+    same unit /usr/lib/systemd/system/bootstrap-selftest.service selftest-unit
+    same script /usr/libexec/bootstrap-selftest selftest-script
+    same net /etc/systemd/network/99-dhcp.network network-fallback
+    same cloud /etc/cloud/cloud.cfg.d/91-network.cfg cloud-network
+    rootfile /usr/libexec/bootstrap-selftest > "$WORK/script.read"
+    rootfile /usr/lib/systemd/system/bootstrap-selftest.service > "$WORK/unit.read"
+    cat "$WORK/unit.read"
+    mode=$(debugfs -R 'stat /usr/libexec/bootstrap-selftest' "$ROOT_IMG" 2> /dev/null |
+        sed -n 's/.*Mode: *\([0-7]*\).*/\1/p')
+    [ "$mode" = 0755 ] || { echo "bootstrap-selftest mode is '$mode'"; bad=1; }
+    p=$(debugfs -R 'stat /etc/systemd/system/multi-user.target.wants/bootstrap-selftest.service' \
+        "$ROOT_IMG" 2> /dev/null | sed -n 's/^Fast link dest: "\(.*\)"$/\1/p')
+    [ "$p" = /usr/lib/systemd/system/bootstrap-selftest.service ] ||
+        { echo "wants link points to '$p'"; bad=1; }
+    # systemd echoes the Description on the console: it must not look like the result
+    if grep -qi '^Description=.*selftest' "$WORK/unit.read"; then
+        echo "the unit Description contains the result prefix"
+        bad=1
+    fi
+    # one result prefix in the script: the variable every line uses
+    [ "$(grep -c 'BOOTSTRAP-SELFTEST' "$WORK/script.read")" -eq 1 ] ||
+        { echo "the script holds the result prefix more than once"; bad=1; }
+    # networkd must start at boot: its wants link (any of the usual places)
+    p=$(debugfs -R 'ls -p /etc/systemd/system/multi-user.target.wants' "$ROOT_IMG" 2> /dev/null)
+    if ! grep -q 'systemd-networkd.service' <<< "$p"; then
+        echo "systemd-networkd.service is not enabled in /etc/systemd/system/multi-user.target.wants"
+        bad=1
+    fi
+    [ "$bad" -eq 0 ] && echo "boot check and networking files are in root.img"
+    return "$bad"
+}
 
 check "1 partition table: GUIDs, 512 MiB ESP, root to the end" c1
 check "2 fsck.ext4 -fn on the root filesystem" c2
@@ -308,6 +366,7 @@ check "6 initramfs: modules and built-ins" c6
 check "7 no credentials in the image" c7
 check "8 the image holds the built partitions; fsck of the image" c8
 check "9 ROOT unchanged" c9
+check "10 boot check unit, script, networking read from root.img" c10
 rm -f "$WORK/check.step"
 
 if [ "$failed" -ne 0 ]; then

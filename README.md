@@ -48,6 +48,7 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
 - `dep-proof.sh WORKDIR`, `depproof.py`: the dependency proof (below).
 - `commit-conary.sh WORKDIR`, `check-conary.sh`, `conary_state.py`, `resolve_deps.py`, `recipes/conary/conary.recipe`: conary as a source-built trove (below).
 - `commit-group.sh WORKDIR`, `group_state.py`: the generated `group-bootstrap` group (below).
+- `boot-vm.sh qemu|lima IMAGE`, `boot_check.py`: boot the image and check the selftest line, on the macOS host (below).
 - `tests/`: pytest tests (`-m "not slow"` skips the ones that start a server).
 
 ## Manifest
@@ -558,7 +559,8 @@ and both are `dd`ed into the image at the partition offsets
 the rpm's `/boot` files are `%ghost` and `/boot` is empty), `/initramfs.img`,
 `/loader/loader.conf` (`default conary-bootstrap.conf`, `timeout 0`) and
 `/loader/entries/conary-bootstrap.conf`:
-`options root=PARTUUID=<partition 2> rootfstype=ext4 rw console=ttyAMA0 selinux=0 systemd.firstboot=off`.
+`options root=PARTUUID=<partition 2> rootfstype=ext4 rw console=hvc0 console=ttyAMA0 selinux=0 systemd.firstboot=off`
+(`hvc0` first, see 4.10 below).
 `systemd.firstboot=off` is needed: systemd-firstboot would prompt for locale,
 timezone and root password on the serial console on the first boot (empty
 machine-id, root `!unprovisioned`) and wait for input. The kernel version is
@@ -592,7 +594,7 @@ files are moved out of staging before `mkfs.ext4`.
 2. `fsck.ext4 -fn` on the root filesystem;
 3. ext4 UUID and vfat volume id as generated; `mdir` of the ESP holds all five files;
 4. the loader entry read back with `mtype`: `root=PARTUUID` equals partition 2
-   of the image, `console=ttyAMA0`, `selinux=0`;
+   of the image, `console=hvc0` before `console=ttyAMA0`, `selinux=0`;
 5. fstab, `90-datasource.cfg`, `/etc/machine-id` and `/dev/null` read from the
    built `root.img` with `debugfs` (not from staging);
 6. `lsinitrd` summary and the built-in drivers;
@@ -601,7 +603,12 @@ files are moved out of staging before `mkfs.ext4`.
    `PRIVATE KEY` in `/etc`, `/root`, `/home`, root's shadow field starts with `!` or `*`;
 8. the two partitions inside `image.raw` are byte-identical to `esp.img` and
    `root.img` (`cmp`), and `fsck.ext4 -fn image.raw?offset=` is clean;
-9. ROOT unchanged (above).
+9. ROOT unchanged (above);
+10. (4.10) the selftest unit, its script, `99-dhcp.network` and `91-network.cfg`
+   read back from `root.img` equal what `image_plan.py` renders, the script is
+   0755, the wants link points at the unit, the Description does not contain
+   the result prefix, the script holds the prefix once, and
+   `systemd-networkd.service` is enabled.
 
 **Access and security decisions.** No root password: root stays locked
 (`root:!unprovisioned:`); no autologin; no ssh host keys baked in (sshd's
@@ -626,7 +633,152 @@ on the host `du` reports 4.5 GiB allocated, the mount does not keep it sparse).
 Exploratory boot (qemu 11 `-M virt -accel hvf -cpu host`, edk2 code fd,
 `-snapshot`): firmware, systemd-boot, kernel, initramfs, root, `/boot` mount
 and the serial login prompt were reached in about 6 s; `systemd-logind` failed
-to start repeatedly (not diagnosed, for 4.10) and cloud-init warned that it
-could not restart networkd or set the hostname without a datasource.
+to start repeatedly and cloud-init warned that it could not restart networkd or
+set the hostname (both fixed in 4.10, below).
 Tests: `tests/test_image_plan.py` (pure parts), `tests/test_make_image_sh.py`
 (argument and guard checks).
+
+## Booting the image (boot-vm.sh, boot_check.py)
+
+Task 4.10 (US-008, FR-9). Both runners run on the macOS host (bash 3.2 compatible,
+`#!/usr/bin/env bash`; python3 stdlib for `boot_check.py`), not in the container.
+Each boots an APFS clone (`cp -c`, instant) of the image, never the image, and
+removes the clone on every exit path.
+
+    ./boot-vm.sh qemu work/image.raw     # QEMU/HVF, powers itself off
+    ./boot-vm.sh lima work/image.raw     # Lima vz instance, stays up, then is deleted
+
+The expected trove count is N+2: the lines of `work/manifest.tsv` (N RPM
+capsules) plus the `conary` trove and `group-bootstrap`. It is never hard-coded
+(`EXPECTED=<n>` overrides it for demonstrations only). Exit codes: 0 ok; 1 FAIL
+line, count mismatch, duplicate line, qemu exited without a line, no poweroff,
+`limactl start` failed; 2 usage; 124 timeout (`TIMEOUT`, default 300 s).
+Other variables: `WORK`, `POLL`, `SHUTDOWN_WAIT`, `KILL_GRACE`, `QEMU`,
+`EDK2_CODE`, `EDK2_VARS`, `LIMACTL`, `LIMA_HOME`, `LIMA_MODE` (`full` default, or
+`plain`).
+
+**The selftest.** `make-image.sh` writes, into staging only (not an RPM, and
+`/build/root` stays unchanged), `/usr/lib/systemd/system/bootstrap-selftest.service`
+(oneshot, `RemainAfterExit=yes`, `After=multi-user.target cloud-final.service`,
+`WantedBy=multi-user.target` through a wants link in `/etc/systemd/system`),
+and `/usr/libexec/bootstrap-selftest`. The script prints to `/dev/console` and
+to stdout (the journal; the unit has `StandardOutput=journal`, so nothing
+reaches the console twice) two lines:
+
+    bootstrap-selftest: failed units: none          (or a,b from systemctl --failed)
+    BOOTSTRAP-SELFTEST OK troves=<count>            (count of non-empty `conary query` lines)
+    BOOTSTRAP-SELFTEST FAIL <reason>                (conary query failed, or listed nothing)
+
+The unit's Description ("Boot check of the conary bootstrap image") does not
+contain the prefix, because systemd echoes Descriptions on the console in its
+"Starting ..." and "Finished ..." lines. The unit never calls
+`systemctl is-system-running --wait` and has no `Before=`/`Requires=`: it is
+part of the boot transaction and would deadlock itself.
+
+**Console.** The loader entry is `console=hvc0 console=ttyAMA0`. `/dev/console`
+is the last console that registers: ttyAMA0 under QEMU `virt` (no hvc0 there),
+hvc0 under Lima's vz (no PL011 there), and Lima's `serialv.log` is the hvc0
+stream. With `console=ttyAMA0` alone the line would never reach Lima's log.
+
+**Poweroff discriminator.** The unit has `ImportCredential=bootstrap.selftest.*`.
+The QEMU runner passes `-smbios type=11,value=io.systemd.credential:bootstrap.selftest.poweroff=1`;
+systemd imports SMBIOS type 11 strings as system credentials (the console shows
+"Received regular credentials: bootstrap.selftest.poweroff"). After printing the
+line the script runs `systemctl poweroff --no-block` if
+`$CREDENTIALS_DIRECTORY/bootstrap.selftest.poweroff` or
+`/run/credentials/@system/bootstrap.selftest.poweroff` exists. vz offers no
+SMBIOS OEM strings, so Lima never powers off. Only the presence is tested; the
+value is never read, so the credential can trigger a poweroff and nothing
+else. A later QEMU run that attaches a cidata seed still powers off, unlike
+a "no cidata device" rule.
+
+**qemu runner.** `qemu-system-aarch64 -M virt -accel hvf -cpu host -m 2G`, edk2
+code (read only) and a per-run copy of `edk2-arm-vars.fd` as pflash, the clone as
+a virtio disk, `-nic user,model=virtio-net-pci` always (no stalls waiting for a
+link), `-display none -monitor none -serial file:work/boot-qemu.log`, started in
+the background with stdin from `/dev/null` (macOS has no `timeout`; a
+`-serial stdio` job can stop on SIGTTIN). The script polls the log once a
+second with `boot_check.py check` (CR stripped, only a whole line
+`BOOTSTRAP-SELFTEST (OK troves=<n>|FAIL <reason>)` counts, exactly one),
+then waits up to 60 s for qemu to exit by itself, which is the proof of the
+poweroff, and checks the log once more for a late duplicate. A trap stops qemu
+(TERM, then KILL after 5 s) and removes the clone and the vars copy.
+
+**lima runner.** It renders `work/lima-<instance>.yaml` (`boot_check.py lima-yaml`:
+vmType vz, aarch64, the clone as the only image, 2 CPUs, 2 GiB, 10 GiB disk,
+`mounts: []`, containerd off, `plain: false`), runs
+`limactl start --name=<instance> --tty=false --timeout=10m`, waits for the
+selftest line in `~/.lima/<instance>/serial*.log` (copied to
+`work/boot-lima.log`), then `limactl shell <instance> sudo conary query | wc -l`
+must equal N+2 and the guest must still be reachable (it stays up). The
+`systemctl --failed` and `cloud-init status --long` output goes to
+`work/boot-lima-shell.log`, `limactl list` before and after to
+`work/boot-lima-list-before.txt` and `-after.txt`. The instance name is
+`conary-proof-<pid>-<epoch>`, fixed before the trap is installed; the trap runs
+`limactl stop -f` and `limactl delete -f` with exactly that name, never a
+pattern, never `prune`, nothing under `~/.lima` is written by the script (Lima
+itself manages its instance directory). `other-vm-a` and `other-vm-b` were
+listed Stopped before and after every run and never touched.
+`LIMA_MODE=plain` runs Lima's plain mode (no guest agent) for comparison.
+
+What Lima needs from the image, found by booting it and reading the user's
+existing instances' `cidata.iso` (read only): cloud-init NoCloud reading the
+cidata disk (`isofs`, in `kernel-modules-core`), sshd, `useradd` (shadow-utils),
+sudo, iproute for the boot scripts and the NIC rename to `eth0`, `pam_systemd`
+for the user session (`systemd-pam`), and vsock for the guest agent
+(autoloaded; the agent reported running). `growpart` and `systemd-resolved` are
+not in the set: cloud-init warns ("Running interface command systemctl restart
+systemd-networkd systemd-resolved failed") and the 6 GiB partition table is not
+grown (the kernel logs "GPT: Alternate GPT header not at the end of the disk"
+when Lima resizes the disk to 10 GiB). None of it affects the proof.
+
+**Fixes found by the first boot** (4.9 left `systemd-logind` failing):
+`systemd-logind: Failed to connect to system bus: No such file or directory`
+(journal forwarded to the console with `systemd.journald.forward_to_console=1`).
+The cause was a missing D-Bus: systemd only Recommends it and the closure
+drops weak dependencies. The /dev/null regular file in the root payload was
+not involved. Roots added to `roots.txt`:
+
+- `dbus-broker`: the system bus (logind, hostnamed, pam_systemd); pulls `dbus-common`.
+- `systemd-pam`: `pam_systemd.so`; without it Lima's `user@501.service` failed
+  ("$XDG_RUNTIME_DIR is not set") and `systemctl --failed` was not empty.
+
+The set is now 223 RPMs (222 capsules before; 220 in 4.9), so 225 troves. The
+fresh fetch re-resolved some superseded NEVRAs: `audit-libs` 4.2.1-2 to 4.2.2-2,
+`python3-audit` the same, `curl` and `libcurl` 8.21.0-9 to -10, `libcap-ng`
+0.9.6-1 to 1.0-1 (plus the new `dbus-broker-37-9.fc45`, `dbus-common-1.16.4-2`
+epoch 1, `systemd-pam-262.2-1`). The whole pipeline was rerun: `fetch-rpms.sh`,
+`make-capsules.py`, `rm -rf /build/bootstrap`, `commit-capsules.sh`,
+`commit-conary.sh`, `check-conary.sh`, `commit-group.sh`, `install-root.sh
+--force`, `make-image.sh`; `install-root.sh` reports 225 troves and all checks
+pass. Image changes (staging only): `systemctl enable systemd-networkd.service`
+(Fedora's 90-default.preset disables it, so it was off), `/etc/systemd/network/99-dhcp.network`
+(`Type=ether`, `DHCP=yes`; any Ethernet link, because Lima renames its NIC to
+`eth0`), `/etc/cloud/cloud.cfg.d/91-network.cfg` (`renderers: [ 'networkd' ]`).
+Hostname: with the datasource present cloud-init sets it through
+systemd-hostnamed, which works now that D-Bus is there.
+
+**Results** (Apple silicon host, HVF/vz, 2 CPUs, 2 GiB):
+
+| runner | start to the OK line | outcome |
+|---|---|---|
+| qemu | 12 to 14 s (about 17 s wall including the clone and the poweroff) | `BOOTSTRAP-SELFTEST OK troves=225`, powers off 1 s later |
+| lima (full, with guest agent) | 10 s including `limactl start` (9 s wall in total) | OK line, `conary query \| wc -l` = 225, `systemctl --failed` empty |
+| lima (plain) | 8 s | the same, without the guest agent |
+
+Failed units at the OK point: none in either runner (`bootstrap-selftest: failed
+units: none` in both logs; `work/boot-lima-shell.log` for Lima). Demonstrations
+(QEMU): a copy of the image with `/var/lib/conarydb` unlinked (`debugfs -w`, in the
+container) makes the guest print `BOOTSTRAP-SELFTEST FAIL conary query listed no
+troves` and the runner exits 1 (`work/boot-qemu-fail-demo.log`); `EXPECTED=999`
+exits 1 ("guest counts 225 troves, expected 999"); `TIMEOUT=5` exits 124; qemu was
+killed each time and no process or temp file remained.
+
+Tests: `tests/test_boot_check.py` (log parsing: CRLF, duplicates, Description
+lookalikes, count mismatch, FAIL, empty log; the count comparison; the Lima
+yaml), `tests/test_boot_vm_sh.py` (both runners against a fake
+`qemu-system-aarch64` and a fake `limactl` on PATH: OK, FAIL, mismatch, timeout,
+no poweroff, a qemu that ignores TERM, SIGTERM to the script, the clone not the
+image, the exact-name stop and delete on every path), and the new
+`image_plan.py` pieces in `tests/test_image_plan.py`. Run with `shellcheck -x
+boot-vm.sh make-image.sh` on the host.

@@ -40,3 +40,5 @@ systemd-networkd       # DHCP on the virtio NIC; cloud-init/Lima need a network 
 shadow-utils           # useradd/usermod for cloud-init users
 kernel-modules-core    # kernel-core requires it anyway; holds virtio_net and vfat (virtio_blk, virtio_pci and ext4 are built in)
 glibc-minimal-langpack # C/POSIX locale; no full langpack in the image
+dbus-broker            # system bus: systemd-logind, hostnamed and pam_systemd need it; Recommends are dropped so systemd does not pull it (4.10)
+systemd-pam            # pam_systemd.so: XDG_RUNTIME_DIR and logind sessions; without it Lima's user@501.service fails (Recommends of systemd are dropped) (4.10)

@@ -1,5 +1,6 @@
 """image_plan.py: the pure parts of make-image.sh (task 4.9)."""
 import json
+import os
 import subprocess
 import sys
 
@@ -109,7 +110,8 @@ def test_loader_entry():
     assert "initrd /initramfs.img" in lines
     opts = [l for l in lines if l.startswith("options ")][0].split()[1:]
     for want in ("root=PARTUUID=" + ROOT_U, "rootfstype=ext4", "rw",
-                 "console=ttyAMA0", "selinux=0", "systemd.firstboot=off"):
+                 "console=hvc0", "console=ttyAMA0", "selinux=0",
+                 "systemd.firstboot=off"):
         assert want in opts
     assert not any("debug_shell" in o for o in opts)
 
@@ -283,7 +285,7 @@ def test_check_table_overlap():
     assert any("overlap" in p for p in r.problems), r.problems
 
 
-@pytest.mark.parametrize("drop", ["console=ttyAMA0", "selinux=0"])
+@pytest.mark.parametrize("drop", ["console=hvc0", "console=ttyAMA0", "selinux=0"])
 def test_check_entry_requires_console_and_selinux(drop):
     entry = ip.loader_entry(ROOT_U)
     assert ip.check_entry(entry, ROOT_U) == []
@@ -302,3 +304,129 @@ def test_check_size_boundary_includes_headroom():
     ip.check_size(need, root)
     with pytest.raises(ip.PlanError, match="too small"):
         ip.check_size(need - 1, root)
+
+
+def test_console_order_makes_the_last_registered_console_win():
+    # /dev/console is the last console= that registers: ttyAMA0 under QEMU
+    # virt, hvc0 under vz (which has no PL011); hvc0 must come first
+    opts = ip.loader_entry(ROOT_U).split()
+    assert opts.index("console=hvc0") < opts.index("console=ttyAMA0")
+
+
+def test_check_entry_requires_console_order():
+    entry = ip.loader_entry(ROOT_U).replace("console=hvc0 console=ttyAMA0",
+                                            "console=ttyAMA0 console=hvc0")
+    assert ip.check_entry(entry, ROOT_U) == [
+        "loader entry: console=hvc0 must come before console=ttyAMA0"]
+
+
+def test_selftest_unit():
+    u = ip.selftest_unit()
+    lines = u.splitlines()
+    for want in ("Type=oneshot", "RemainAfterExit=yes",
+                 "ExecStart=" + ip.SELFTEST_SCRIPT,
+                 "ImportCredential=bootstrap.selftest.*",
+                 "StandardOutput=journal", "WantedBy=multi-user.target"):
+        assert want in lines
+    after = [l for l in lines if l.startswith("After=")][0].split("=", 1)[1].split()
+    assert "multi-user.target" in after
+    # systemd echoes the Description on the console ("Starting ..."): it must
+    # not look like the result line
+    desc = [l for l in lines if l.startswith("Description=")][0]
+    assert "selftest" not in desc.lower().replace(" ", "")
+    assert ip.RESULT_PREFIX.lower() not in desc.lower()
+
+
+def test_selftest_unit_does_not_wait_for_the_system():
+    # is-system-running --wait or After= on something that waits for the
+    # selftest would deadlock the boot transaction
+    assert "is-system-running" not in ip.selftest_script()
+    assert "is-system-running" not in ip.selftest_unit()
+    for l in ip.selftest_unit().splitlines():
+        if l.startswith(("Before=", "Requires=")):
+            raise AssertionError(l)
+
+
+def test_selftest_script_prints_one_result_line_to_the_console():
+    s = ip.selftest_script()
+    assert s.startswith("#!/bin/bash\n")
+    assert "conary query" in s
+    assert "> /dev/console" in s
+    assert "systemctl --failed --no-legend --plain" in s
+    assert "bootstrap-selftest: failed units:" in s
+    assert "systemctl poweroff --no-block" in s
+    assert "bootstrap.selftest.poweroff" in s
+    assert "CREDENTIALS_DIRECTORY" in s and "/run/credentials/@system" in s
+    # the same prefix literal appears for OK and FAIL, nowhere else
+    assert s.count(ip.RESULT_PREFIX) == 1
+    assert "troves=" in s
+
+
+def test_selftest_poweroff_only_by_credential_presence():
+    # the credential can only trigger poweroff: its value is never executed
+    s = ip.selftest_script()
+    for bad in ("eval ", "source ", "$(cat"):
+        assert bad not in s
+
+
+def test_network_fallback_matches_ether_not_en():
+    n = ip.network_fallback()
+    lines = n.splitlines()
+    assert "Type=ether" in lines
+    assert "DHCP=yes" in lines
+    assert not any(l.startswith("Name=") for l in lines)  # Lima renames to eth0
+
+
+def test_cloud_network_cfg_forces_networkd():
+    c = ip.cloud_network_cfg()
+    assert "renderers: [ 'networkd' ]" in c
+    assert "system_info:" in c
+
+
+def test_cli_selftest_and_network_renderers():
+    assert run_cli("selftest-unit").stdout == ip.selftest_unit()
+    assert run_cli("selftest-script").stdout == ip.selftest_script()
+    assert run_cli("network-fallback").stdout == ip.network_fallback()
+    assert run_cli("cloud-network").stdout == ip.cloud_network_cfg()
+
+
+def _run_selftest(tmp_path, conary_body, cred=False):
+    """Run the rendered selftest with stub conary/systemctl; returns (console, systemctl log)."""
+    console = tmp_path / "console"
+    script = tmp_path / "selftest"
+    script.write_text(ip.selftest_script().replace("/dev/console", str(console)))
+    script.chmod(0o755)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    sclog = tmp_path / "systemctl.log"
+    (bindir / "conary").write_text("#!/bin/bash\n" + conary_body)
+    (bindir / "systemctl").write_text('#!/bin/bash\necho "$*" >> %s\n' % sclog)
+    for f in ("conary", "systemctl"):
+        (bindir / f).chmod(0o755)
+    creds = tmp_path / "creds"
+    creds.mkdir()
+    if cred:
+        (creds / ip.POWEROFF_CREDENTIAL).write_text("1")
+    env = dict(os.environ, PATH="%s:%s" % (bindir, os.environ["PATH"]),
+               CREDENTIALS_DIRECTORY=str(creds))
+    r = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    sc = sclog.read_text() if sclog.exists() else ""
+    return [l for l in console.read_text().splitlines() if l.startswith(ip.RESULT_PREFIX)], sc
+
+
+@pytest.mark.parametrize("body,want", [
+    ("echo a=1\necho b=2\n", "OK troves=2"),
+    ("echo a=1\necho b=2\necho 'warning: x' >&2\n", "OK troves=2"),
+    ("exit 3\n", "FAIL conary query exited 3"),
+    ("true\n", "FAIL conary query listed no troves"),
+])
+def test_selftest_script_behaviour(tmp_path, body, want):
+    lines, _ = _run_selftest(tmp_path, body)
+    assert lines == ["%s %s" % (ip.RESULT_PREFIX, want)]
+
+
+@pytest.mark.parametrize("cred,poweroff", [(True, True), (False, False)])
+def test_selftest_powers_off_only_with_the_credential(tmp_path, cred, poweroff):
+    _, sc = _run_selftest(tmp_path, "echo a=1\n", cred=cred)
+    assert ("poweroff --no-block" in sc) == poweroff
