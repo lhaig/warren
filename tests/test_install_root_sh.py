@@ -1,0 +1,92 @@
+"""lib/root_guard.sh: root_prepare only ever touches the checked ROOT."""
+import os
+import subprocess
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LIB = os.path.join(HERE, "lib", "root_guard.sh")
+
+
+def prepare(root, force=0):
+    return subprocess.run(
+        ["bash", "-c", '. "$1" && root_prepare "$2" "$3"', "x", LIB,
+         str(root), str(force)], capture_output=True, text=True)
+
+
+def test_creates_a_missing_root(tmp_path):
+    r = prepare(tmp_path / "root")
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "root").is_dir()
+
+
+def test_accepts_an_empty_root(tmp_path):
+    (tmp_path / "root").mkdir()
+    assert prepare(tmp_path / "root").returncode == 0
+
+
+def test_refuses_a_non_empty_root_without_force(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "f").write_text("x")
+    r = prepare(root)
+    assert r.returncode == 1
+    assert "not empty" in r.stderr
+    assert (root / "f").exists()
+
+
+def test_force_recreates_root_and_leaves_siblings(tmp_path):
+    root = tmp_path / "root"
+    (root / "usr").mkdir(parents=True)
+    (root / "usr" / "f").write_text("x")
+    (tmp_path / "sibling").write_text("keep")
+    (tmp_path / "root2").mkdir()
+    (tmp_path / "root2" / "g").write_text("keep")
+    r = prepare(root, 1)
+    assert r.returncode == 0, r.stderr
+    assert root.is_dir() and not any(root.iterdir())
+    assert (tmp_path / "sibling").read_text() == "keep"
+    assert (tmp_path / "root2" / "g").read_text() == "keep"
+
+
+def test_refuses_a_symlink_even_with_force(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "f").write_text("keep")
+    link = tmp_path / "root"
+    link.symlink_to(target)
+    r = prepare(link, 1)
+    assert r.returncode == 1
+    assert "symlink" in r.stderr
+    assert (target / "f").read_text() == "keep"
+
+
+def test_refuses_a_path_through_a_symlinked_parent(tmp_path):
+    real = tmp_path / "real"
+    (real / "root").mkdir(parents=True)
+    (real / "root" / "f").write_text("keep")
+    (tmp_path / "alias").symlink_to(real)
+    r = prepare(tmp_path / "alias" / "root", 1)
+    assert r.returncode == 1
+    assert (real / "root" / "f").read_text() == "keep"
+
+
+def test_refuses_dangerous_paths(tmp_path):
+    for bad in ("/", "/build", "relative/root", str(tmp_path) + "/a/../b",
+                str(tmp_path) + "/a/", str(tmp_path) + "//a", ""):
+        r = prepare(bad, 1)
+        assert r.returncode == 1, bad
+
+
+def test_refuses_a_file(tmp_path):
+    (tmp_path / "root").write_text("x")
+    r = prepare(tmp_path / "root", 1)
+    assert r.returncode == 1
+    assert (tmp_path / "root").read_text() == "x"
+
+
+def test_refuses_a_dangling_symlink(tmp_path):
+    link = tmp_path / "root"
+    link.symlink_to(tmp_path / "nowhere")
+    r = prepare(link, 1)
+    assert r.returncode == 1
+    assert "symlink" in r.stderr
+    assert not (tmp_path / "nowhere").exists()

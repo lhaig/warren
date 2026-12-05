@@ -443,3 +443,73 @@ task report for the list. A one-off diagnostic cook of the same recipe with
 `depCheck = False`, to a local changeset only (nothing committed), reaches the
 path-conflict check and finds one conflicting set: `/usr/bin/rpm2cpio`, in
 `conary:runtime` and `rpm:rpm`.
+
+## Installing the group into a root (install-root.sh, root_checks.py)
+
+```
+devenv/run --root bash /distro/install-root.sh /distro/work          # empty or new /build/root
+devenv/run --root bash /distro/install-root.sh /distro/work --force  # recreate it first
+```
+
+Needs the repository from `commit-capsules.sh`, `commit-conary.sh` and
+`commit-group.sh`, and root (file ownership, `chroot` for the scriptlets, device
+nodes). It runs `conary update group-bootstrap=localhost@bootstrap:fc45 --root
+/build/root` with dependency checking on: no `--no-deps`, no `--resolve` (the
+group is closed, and a request for `--resolve` would be a bug). One run
+installs the group and its 221 members (222 troves); rpm's scriptlets run in the chroot.
+
+**Guard.** `lib/root_guard.sh` (`root_prepare`) decides what may be removed.
+`ROOT` (default `/build/root`; the `ROOT` variable is for the tests only) must
+be an absolute, normalised path with at least two components, must not be a
+symlink or reach its location through one, and must be absent, empty or (with
+`--force`) is removed with `rm -rf -- "$ROOT"` and recreated. Nothing else is
+ever removed. To reset by hand: `devenv/run --root bash /distro/install-root.sh
+/distro/work --force`, or `rm -rf /build/root` from a `--root` shell.
+
+**Checks** (`root_checks.py`; all five run and print, the exit status is 1 if
+any failed; logs in `$BOOT/logs/install-root*.log`, the raw `conary verify`
+output in `ir-verify.txt`/`ir-verify.err`):
+
+1. `conary query --root` lists manifest lines + 2 troves (220 capsules, conary,
+   group-bootstrap = 222).
+2. `rpm --root -qa` NEVRAs (`%{EPOCHNUM}`, 0 for no epoch, like the manifest)
+   equal the manifest's exactly; missing and extra ones are listed.
+3. `conary verify --all --root`: every difference is explained or the stage
+   fails (below).
+4. `/etc/passwd` and `/etc/group` (parsed, not grepped) hold root, sshd, at
+   least one `systemd-*` user, and the groups of the same names.
+5. `chroot /build/root conary --version` prints 2.5.9... (the conary of the
+   group, run with the root's `/usr/bin/python3`) and `chroot ... conary query`
+   lists 222 troves.
+
+**Accepted verify differences.** `conary verify` reports the files that rpm
+owns but did not install, and files the scriptlets rewrote.
+
+- *rpm %ghost files* (about 25,260 of the 25,267 differences: the 23,000
+  man-page and locale directories of `filesystem`, the kernel's `/boot` files
+  and dtbs, `/etc/machine-id`, `ld.so.cache`, the ca-certificates output, the
+  alternatives symlinks, `rpmdb.sqlite`, `modules.*`, ...). The set of ghost
+  paths is read from the installed rpmdb (`FILEFLAGS` `g`), so no glob is
+  involved: a path is accepted only if rpm lists it as `%ghost`, whether it is
+  missing (`Del`) or changed (`Mod`).
+- `/etc/passwd`, `/etc/group`, `/etc/shadow`, `/etc/gshadow` (`Mod`): setup's
+  config files, extended by the sysusers/useradd scriptlets.
+- `/usr/lib64/gconv/gconv-modules.cache` (`Mod`): shipped empty by glibc, which
+  regenerates it with `iconvconfig`.
+- `/var/lib/dhcpcd` (`Mod`): verify reads the owner group of a file with the
+  host's group database (`files.FileFromFilesystem` is not given the root), so
+  the root's group `dhcpcd` (gid 995) shows as `+995`. The directory is right.
+
+The table is `root_checks.ACCEPTED`; each entry has a reason and was added only
+after the difference was seen. A new difference fails check 3.
+
+**Notes.** rpm 6 verifies package signatures against the keyring of the target
+root, which is empty; `rpmcapsule.doApply` takes the keys from the host's rpmdb
+(the verification level is unchanged), so a host without the Fedora keys cannot
+install these capsules. The host's `%_install_langs` and `%_excludedocs` are
+overridden during the transaction: the Fedora container image sets
+`%_install_langs en_US`, which dropped about 29,000 man and locale files that
+the trove records.
+
+Result: install 16 s, root 664 MB (`du -sxh /build/root`).
+Tests: `tests/test_root_checks.py`, `tests/test_install_root_sh.py`.
