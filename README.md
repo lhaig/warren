@@ -852,3 +852,14 @@ A rerun must never use a half-written artefact.
 | root | `/build/root` is built in place; `/build/root.ok` is removed first and written only after all 5 checks pass, `make-image.sh` refuses the default root without it | fixed |
 | image | `work/image.raw` and `image.env` are `.tmp` then `mv`; the two `mv` are not atomic together; `/build/image.raw` is rebuilt in place but only the copy in `work/` is used | ok |
 | boot | logs only | ok |
+
+## Licence
+
+Copyright (c) 2026 Lance Haig. Licensed under the Apache License, Version 2.0
+(see `LICENSE`), the same licence as Conary.
+
+This repository holds only scripts, recipes and documentation. The Fedora RPMs
+it fetches and the images it builds are generated into the gitignored `work/`
+and are not part of it; they remain under their own licences. Fedora is a
+trademark of Red Hat, Inc. This project is not affiliated with or endorsed by
+Red Hat, the Fedora Project, SAS Institute Inc. or rPath.
