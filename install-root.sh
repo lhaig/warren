@@ -1,5 +1,5 @@
 #!/bin/bash
-# Install group-bootstrap into an empty root and check the result (US-006).
+# Install group-bootstrap into an empty root and check the result.
 #
 # Usage (as root: file ownership, chroot for scriptlets, device nodes):
 #   devenv/run --root bash /distro/install-root.sh /distro/work [--force]

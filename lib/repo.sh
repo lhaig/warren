@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared helpers for the bootstrap Conary repository (tasks 4.5 - 4.8).
+# Shared helpers for the bootstrap Conary repository.
 #
 # Source this file; it defines functions and does nothing else (no set -e, no
 # traps).  Runs in the Fedora 45 container of the conary checkout, where the

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One command for the whole RPM capsule boot proof (US-009).
+# One command for the whole RPM capsule boot proof.
 # Runs on the macOS HOST (bash 3.2 compatible), from this repository.
 #
 #   run-proof.sh [--clean] [--repo local|hosted] [--from STAGE | --only STAGE]

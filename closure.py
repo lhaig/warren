@@ -19,7 +19,7 @@ Rules (each one mirrors what rpm 6.1 does when it installs the set):
   resolved, because rpm does not resolve them either.
 * ``rpmlib(...)`` requirements are satisfied by rpm itself, never by a
   package. The feature list comes from ``rpm --showrc`` of the installed rpm
-  (the container's rpm 6.1, the one that installs the set in task 4.8);
+  (the container's rpm 6.1, the one install-root.sh uses to install the set);
   ``rpm.ds.Rpmlib()`` segfaults on rpm 6.1 and is not used.
 * Requirements flagged RPMSENSE_MISSINGOK are not mandatory and are skipped.
 * Rich (boolean) dependencies are parsed by a small recursive-descent parser:
@@ -433,7 +433,7 @@ def forbidden(packages):
 
 
 def set_problems(packages):
-    """One rpm per name (4.4 makes one recipe per name) and a native arch."""
+    """One rpm per name (one recipe per name) and a native arch."""
     msgs = []
     byname = collections.defaultdict(list)
     for p in packages:

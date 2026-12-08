@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks on the root installed by install-root.sh (task 4.8).
+"""Checks on the root installed by install-root.sh.
 
   root_checks.py nevra-diff MANIFEST < rpm-qa     -> missing/extra NEVRAs; exit 1
   root_checks.py count MANIFEST EXTRA < conary-query

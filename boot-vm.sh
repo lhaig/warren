@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Boot the bootstrap image and check the selftest line (US-008, FR-9).
+# Boot the bootstrap image and check the selftest line.
 # Runs on the macOS HOST, not in the container; works with bash 3.2.
 #
 #   boot-vm.sh qemu IMAGE    QEMU/HVF boot; powers itself off after the selftest

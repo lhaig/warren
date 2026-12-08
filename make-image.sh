@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build a GPT disk image with systemd-boot from the installed root (US-007, FR-8).
+# Build a GPT disk image with systemd-boot from the installed root.
 #
 # Usage (as root; no loop devices, no mounts):
 #   devenv/run --root bash /distro/make-image.sh [ROOT [IMAGE [SIZE]]]
@@ -141,7 +141,7 @@ python3 "$PLAN" network-fallback > "$STAGING"/etc/systemd/network/99-dhcp.networ
 # the package presets disable networkd (90-default.preset beats 90-systemd.preset)
 chroot "$STAGING" systemctl enable systemd-networkd.service > "$WORK/enable-networkd.log" 2>&1 ||
     { cat "$WORK/enable-networkd.log" >&2; die "systemctl enable systemd-networkd failed"; }
-# the boot check (US-008): a unit and its script, added here and not by an
+# the boot check: a unit and its script, added here and not by an
 # RPM, enabled by the wants link `systemctl enable` would make
 mkdir -p "$STAGING"/usr/libexec "$STAGING"/etc/systemd/system/multi-user.target.wants
 python3 "$PLAN" selftest-script > "$STAGING"/usr/libexec/bootstrap-selftest

@@ -10,7 +10,7 @@ no header:
   are unique (one rpm per name).
 * ``epoch`` is always a decimal integer. ``0`` means the header carries no
   Epoch tag (rpm treats a missing epoch as 0), so the column is never empty.
-  Task 4.4 (make-capsules.py) reads it this way.
+  make-capsules.py reads it this way.
 * ``sha256`` is the hex digest of the rpm file.
 * The rpm file name is ``name-version-release.arch.rpm`` (no epoch), the name
   dnf gives downloads. ``specs`` prints the ``name-epoch:version-release.arch``

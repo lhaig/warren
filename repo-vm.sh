@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hosted Conary repository in a Lima VM (Phase 5, US-006, FR-10..FR-13).
+# Hosted Conary repository in a Lima VM.
 # Runs on the macOS HOST; works with bash 3.2.
 #
 #   repo-vm.sh up           create (if missing) and start the Lima instance
@@ -29,10 +29,10 @@
 # inside the VM.
 #
 # Every provisioning step checks before it acts and prints "<step>: already
-# done" when nothing changes (FR-10).  The guest half is lib/repo-vm-guest.sh,
+# done" when nothing changes.  The guest half is lib/repo-vm-guest.sh,
 # copied into the VM on each run.
 #
-# Secrets (FR-11): the admin password and the CA key are generated inside the
+# Secrets: the admin password and the CA key are generated inside the
 # VM (/etc/conary-repos/secret/admin-password, /etc/pki/conary-repos/ca.key).
 # The CA key never leaves the VM.  The public CA certificate comes to
 # work/repo-vm/ca.crt and the admin password to work/repo-vm/admin-password

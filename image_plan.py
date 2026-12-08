@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The pure parts of make-image.sh (task 4.9): layout, rendering, checks.
+"""The pure parts of make-image.sh: layout, rendering, checks.
 
   image_plan.py kernel-version ROOT       -> the one kernel in ROOT/lib/modules
   image_plan.py vfat-id UUID              -> 8 hex digits for mkfs.vfat -i

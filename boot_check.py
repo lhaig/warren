@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pure parts of boot-vm.sh (task 4.10): serial-log parsing, counts, Lima yaml.
+"""Pure parts of boot-vm.sh: serial-log parsing, counts, Lima yaml.
 
   boot_check.py check LOG EXPECTED     decide on the selftest line of a serial log
                                        exit 0 ok, 1 FAIL/mismatch/duplicate,

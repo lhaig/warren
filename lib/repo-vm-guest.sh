@@ -27,7 +27,7 @@ PYTHON=${PYTHON:-/usr/bin/python3}
 
 SVC=conary                      # service user, PostgreSQL role (peer auth)
 DBNAME=conary
-REPO_NAME=localhost             # serverName: D-1 label localhost@bootstrap:fc45
+REPO_NAME=localhost             # serverName of the label localhost@bootstrap:fc45
 UPSTREAM=7720                   # gunicorn, from extra/repos/gunicorn.conf
 CONARY=$R/opt/conary
 SRC=$CONARY/src
@@ -257,7 +257,7 @@ step_vhost() {
         fi
     done
     tmp=$(mktemp)
-    # no anonymous user (D-3); not a proxy, so no proxyAllowedUpstreams
+    # no anonymous user; not a proxy, so no proxyAllowedUpstreams
     printf '%s\n' "serverName $REPO_NAME" "repositoryDB postgresql $DBNAME" \
         "contentsDir /srv/conary-repos/contents" "tmpDir /srv/conary-repos/tmp" > "$tmp"
     restart=0
