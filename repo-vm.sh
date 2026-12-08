@@ -8,6 +8,10 @@
 #                           nginx are active, an authenticated checkVersion and
 #                           trove listing as admin succeed, and the forwarded
 #                           host port answers over verified TLS
+#   repo-vm.sh deploy       ship the current Conary checkout to the running VM,
+#                           rebuild and restart gunicorn when the tree changed,
+#                           then wait for status; says "nothing to deploy" and
+#                           restarts nothing when the tree is unchanged
 #   repo-vm.sh down         stop the instance (state is kept)
 #   repo-vm.sh destroy [--yes]
 #                           delete the instance and the host-side files under
@@ -29,9 +33,12 @@
 # copied into the VM on each run.
 #
 # Secrets (FR-11): the admin password and the CA key are generated inside the
-# VM and stay there (/etc/conary-repos/secret/admin-password, /etc/pki/
-# conary-repos/ca.key).  Only the public CA certificate comes to
-# work/repo-vm/ca.crt.  Nothing secret is put in an argument or printed.
+# VM (/etc/conary-repos/secret/admin-password, /etc/pki/conary-repos/ca.key).
+# The CA key never leaves the VM.  The public CA certificate comes to
+# work/repo-vm/ca.crt and the admin password to work/repo-vm/admin-password
+# (0600, dir 0700; the Conary client in the devenv container needs both).  The
+# password travels only over the stdout of a limactl shell command into a
+# file: never in an argument, a shell variable, the log or the terminal.
 #
 # Only the instance named conary-repo is ever named to limactl; other
 # instances are never listed, stopped or touched.
@@ -63,7 +70,7 @@ CONARY_SRC=${CONARY_SRC:-$HERE/../conary}
 TIMEOUT=${TIMEOUT:-900}
 POLL=${POLL:-2}
 
-usage() { echo "usage: $0 up | status | down | destroy [--yes]" >&2; exit 2; }
+usage() { echo "usage: $0 up | status | deploy | down | destroy [--yes]" >&2; exit 2; }
 die() { echo "repo-vm: $*" >&2; exit "${2:-1}"; }
 say() { echo "repo-vm: $*"; }
 
@@ -78,7 +85,7 @@ case $POLL in '' | *[!0-9]* | 0) die "POLL must be a whole number of seconds, 1 
 cmd=$1
 shift
 case $cmd in
-up | status | down) [ $# -eq 0 ] || usage ;;
+up | status | deploy | down) [ $# -eq 0 ] || usage ;;
 destroy)
     yes=0
     if [ $# -eq 1 ] && [ "$1" = --yes ]; then yes=1; elif [ $# -ne 0 ]; then usage; fi
@@ -166,6 +173,35 @@ sync_source() {
     rm -f "$list"
 }
 
+install_guest() {
+    "$LIMACTL" shell --workdir / "$NAME" sudo install -D -m 0755 /dev/stdin "$GUEST" < "$GUEST_SRC" ||
+        die "cannot copy the guest script into the VM"
+}
+
+# Copy the admin password from the VM to $DIR/admin-password.  It goes from the
+# guest's stdout into a 0600 file and nowhere else: no variable, no step() or
+# tee (they write the log), no argument.  stderr stays on the terminal.
+sync_password() {
+    local tmp pw=$DIR/admin-password
+    tmp=$(mktemp "$DIR/pw.XXXXXX")
+    if ! guest admin-password < /dev/null > "$tmp"; then
+        rm -f "$tmp"
+        die "cannot read the admin password from the VM"
+    fi
+    if [ ! -s "$tmp" ]; then
+        rm -f "$tmp"
+        die "the admin password in the VM is empty"
+    fi
+    if [ -f "$pw" ] && cmp -s "$tmp" "$pw"; then
+        rm -f "$tmp"
+        say "hostpw: already done"
+    else
+        chmod 600 "$tmp"
+        mv -f "$tmp" "$pw"
+        say "hostpw: done"
+    fi
+}
+
 sync_ca() {
     local ca new
     ca=$DIR/ca.crt
@@ -201,8 +237,22 @@ do_status() {
     say "status: ok $URL (HTTP $code without credentials)"
 }
 
+# wait until do_status is 0 (output in status.out), at most TIMEOUT seconds
+wait_healthy() {
+    local i=0
+    until do_status > "$DIR/status.out" 2>&1; do
+        i=$((i + POLL))
+        if [ "$i" -ge "$TIMEOUT" ]; then
+            cat "$DIR/status.out" >&2
+            die "not healthy after ${TIMEOUT}s" 1
+        fi
+        sleep "$POLL"
+    done
+    cat "$DIR/status.out"
+}
+
 cmd_up() {
-    local state start=$SECONDS i=0
+    local state start=$SECONDS
     state=$(instance_state)
     case $state in
     missing)
@@ -223,8 +273,7 @@ cmd_up() {
     *) die "instance $NAME is in state $state; fix it with limactl by hand" ;;
     esac
 
-    "$LIMACTL" shell --workdir / "$NAME" sudo install -D -m 0755 /dev/stdin "$GUEST" < "$GUEST_SRC" ||
-        die "cannot copy the guest script into the VM"
+    install_guest
     step packages
     step user
     step selinux
@@ -239,18 +288,39 @@ cmd_up() {
     step nginx
     step start
     sync_ca
-    until do_status > "$DIR/status.out" 2>&1; do
-        i=$((i + POLL))
-        if [ "$i" -ge "$TIMEOUT" ]; then
-            cat "$DIR/status.out" >&2
-            die "not healthy after ${TIMEOUT}s" 1
-        fi
-        sleep "$POLL"
-    done
-    cat "$DIR/status.out"
+    sync_password
+    wait_healthy
     say "ready in $((SECONDS - start))s"
     say "repository $URL  (name localhost, user admin, trusts $DIR/ca.crt)"
-    say "admin password: inside the VM only, /etc/conary-repos/secret/admin-password"
+    say "admin password: $DIR/admin-password (0600); in the VM /etc/conary-repos/secret/admin-password"
+}
+
+# Ship the current checkout to the running VM.  Only the steps that depend on
+# the tree run (source, build, vhost, units, nginx, start); a changed tree
+# makes build restart conary-repos.  Never creates or starts the instance.
+cmd_deploy() {
+    local state out rc=0
+    state=$(instance_state)
+    [ "$state" = Running ] || die "instance $NAME is $state; run: $0 up"
+    install_guest
+    out=$(
+        sync_source
+        step build
+        step vhost
+        step units
+        step nginx
+        step start
+    ) || rc=$?
+    printf '%s\n' "$out"
+    [ "$rc" -eq 0 ] || exit "$rc"
+    # only a step that reports "<step>: done" changed something; other lines
+    # (warnings) must not turn a no-op into a deploy
+    if ! grep -Eq '^(repo-vm: )?[a-z]+: done$' <<< "$out"; then
+        say "deploy: nothing to deploy (tree unchanged, nothing restarted)"
+        return 0
+    fi
+    wait_healthy
+    say "deploy: done"
 }
 
 cmd_down() {
@@ -280,7 +350,7 @@ cmd_destroy() {
     else
         say "instance: already done (no $NAME)"
     fi
-    rm -f "$DIR/ca.crt" "$YAML" "$DIR/repo-vm.log" "$DIR/status.out"
+    rm -f "$DIR/ca.crt" "$DIR/admin-password" "$DIR"/pw.* "$YAML" "$DIR/repo-vm.log" "$DIR/status.out"
     rmdir "$DIR" 2> /dev/null || true
 }
 
@@ -291,6 +361,7 @@ status)
     do_status || rc=$?
     exit "$rc"
     ;;
+deploy) cmd_deploy ;;
 down) cmd_down ;;
 destroy) cmd_destroy ;;
 esac

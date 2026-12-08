@@ -49,7 +49,7 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
 - `commit-conary.sh WORKDIR`, `check-conary.sh`, `conary_state.py`, `resolve_deps.py`, `recipes/conary/conary.recipe`: conary as a source-built trove (below).
 - `commit-group.sh WORKDIR`, `group_state.py`: the generated `group-bootstrap` group (below).
 - `boot-vm.sh qemu|lima IMAGE`, `boot_check.py`: boot the image and check the selftest line, on the macOS host (below).
-- `repo-vm.sh up|status|down|destroy`, `lib/repo-vm-guest.sh`: the hosted Conary repository in a Lima VM, on the macOS host (below).
+- `repo-vm.sh up|status|deploy|down|destroy`, `lib/repo-vm-guest.sh`: the hosted Conary repository in a Lima VM, on the macOS host (below).
 - `run-proof.sh`: the whole proof in one command, on the macOS host (below).
 - `tests/`: pytest tests (`-m "not slow"` skips the ones that start a server).
 
@@ -861,6 +861,7 @@ the devenv container can reach over verified TLS.
 
     ./repo-vm.sh up        # create/start the Lima instance conary-repo and provision it
     ./repo-vm.sh status    # 0 only when everything below is healthy
+    ./repo-vm.sh deploy    # ship the current conary checkout, rebuild, restart gunicorn, then status
     ./repo-vm.sh down      # stop the VM, keep its state
     ./repo-vm.sh destroy [--yes]   # delete the VM; asks "type conary-repo to confirm" on stdin
 
@@ -893,6 +894,7 @@ What `up` provisions, in order (each step prints `<step>: done` or
 | nginx | `extra/repos/nginx-site.conf` rendered with `sed`, compared by content with the installed file, `nginx -t`, reload only on change |
 | start | postgresql, conary-repos, nginx enabled and active |
 | hostca | the public CA certificate copied to `work/repo-vm/ca.crt` |
+| hostpw | the admin password copied to `work/repo-vm/admin-password` (0600), only when missing or different |
 
 `status` needs postgresql, conary-repos and nginx active (each failing unit is
 named), an authenticated `checkVersion` and trove listing as `admin` (run
@@ -902,13 +904,58 @@ argument), and a `curl --cacert work/repo-vm/ca.crt` through the forwarded host
 port (any HTTP status proves the forward and the certificate; verification is
 never disabled). Exit 3 when unhealthy.
 
-Secrets stay in the VM: the admin password in `/etc/conary-repos/secret/admin-password`
-(root, 0600) and the CA and server keys under `/etc/pki`. `work/repo-vm/`
-(mode 700) holds the public `ca.crt`, the yaml and logs only. `destroy` removes
-those host files with the VM. The guest provisioner runs through
+`deploy` needs a running instance (it never creates or starts one; run `up`
+first). It reinstalls the guest script, then runs source, build, vhost, units,
+nginx and start. A changed tree (the hash covers every file, `.py` included,
+and uncommitted files too) is shipped, rebuilt and conary-repos is restarted
+once; postgresql and nginx are not restarted. If every step says `already
+done`, it prints `deploy: nothing to deploy` and restarts nothing. Otherwise
+it waits for `status` to be healthy (`TIMEOUT`).
+
+Secrets (FR-11): the admin password and the CA and server keys are generated
+in the VM (`/etc/conary-repos/secret/admin-password`, root 0600, and
+`/etc/pki`). The CA key never leaves the VM. `work/repo-vm/` (mode 700, git
+ignored) holds the public `ca.crt`, the admin password in `admin-password`
+(0600; the Conary client in the devenv container needs both), the yaml and the
+logs. The password reaches the host over the stdout of a `limactl shell ...
+cat` command straight into a 0600 file: never in an argument, a shell
+variable, the log or the terminal; `--add-user` reads it from stdin in the VM.
+`tests/test_repo_vm_sh.py` greps every output, log, fake `limactl` argv and
+stdin for the generated secrets. `destroy` removes the host files with the VM.
+The guest provisioner runs through
 `limactl shell --workdir / conary-repo sudo bash /usr/local/libexec/repo-vm-guest.sh STEP`;
-`tests/test_repo_vm_sh.py` runs the same script locally against a fake
+the tests run the same script locally against a fake
 `limactl` and fake `dnf`/`systemctl`/`psql`/`semanage` (`ROOT=` prefix).
+
+### Reaching the VM from the devenv container
+
+On Docker Desktop for Mac, `host.docker.internal` resolves inside the
+container (192.168.65.254) and Docker relays it to the host's loopback, so the
+Lima forward on `127.0.0.1:8443` is reachable without changing it. The server
+certificate has `DNS:host.docker.internal` in its SAN, so verification and the
+name check both pass. In the container (`/distro` is this checkout):
+
+    repositoryMap localhost https://host.docker.internal:8443/conary/
+    trustedCerts  /distro/work/repo-vm/ca.crt
+    user          localhost admin <contents of /distro/work/repo-vm/admin-password>
+
+Build that conaryrc by reading the password file in the program that writes
+it (mode 0600), not with `echo` in a `bash -c` string, so the password never
+shows in a process list. The bind address stays `127.0.0.1`: the port is not
+exposed on the LAN. This relay is Docker Desktop behaviour; a Linux Docker
+host would need `--add-host=host.docker.internal:host-gateway` plus a
+non-loopback forward, which is deliberately not configured.
+
+### Packaged unit prerequisites
+
+`extra/repos/conary-repos.service` runs as user `conary`, which must exist,
+own `contents/` and `tmp/` and be a PostgreSQL role (peer authentication over
+the unix socket: there is no database password), and its `PYTHONPATH` comes
+from a drop-in. The unit is not self-sufficient on purpose. `repo-vm` creates
+what it needs: `useradd --system conary` in step `user` (and the role in step
+`database`), and
+`/etc/systemd/system/conary-repos.service.d/pythonpath.conf` with
+`PYTHONPATH=/opt/conary/src` in step `units`.
 
 Environment: `WORK`, `REPO_VM_PORT`, `REPO_VM_CPUS`, `REPO_VM_MEMORY`,
 `CONARY_SRC` (default `../conary`), `TIMEOUT` (900 s), `POLL`, `LIMACTL`, `CURL`.

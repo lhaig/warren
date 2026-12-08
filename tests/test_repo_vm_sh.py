@@ -19,7 +19,7 @@ SCRIPT = os.path.join(HERE, "repo-vm.sh")
 GUEST = os.path.join(HERE, "lib", "repo-vm-guest.sh")
 STEPS = ["instance", "packages", "user", "selinux", "source", "build",
          "postgres", "database", "certs", "vhost", "admin", "units", "nginx",
-         "start", "hostca"]
+         "start", "hostca", "hostpw"]
 UNITS = ["postgresql", "conary-repos", "nginx"]
 
 LIMACTL = r"""#!/bin/bash
@@ -93,6 +93,7 @@ echo "$*" > "$STUB_DIR/st/sebool"
     "systemctl": r"""#!/bin/bash
 st=$STUB_DIR/st
 echo "$*" >> "$st/systemctl.calls"
+[ -z "${STUB_WARN:-}" ] || echo "warning: stub noise" >&2
 unit=${*: -1}
 case $1 in
     is-active)
@@ -117,6 +118,9 @@ case $sql in
     *pg_database*) [ -f "$st/pg.db" ] && echo 1 ;;
     "create role"*) touch "$st/pg.role" ;;
     "create database"*) touch "$st/pg.db" ;;
+    *to_regclass* | *"from users"*)
+        [ -z "${STUB_PSQL_FAIL:-}" ] || { echo "psql: stub failure" >&2; exit 2; } ;;&
+    *to_regclass*) if [ -f "$st/pg.users" ]; then echo t; else echo f; fi ;;
     *"from users"*) if grep -qs admin "$st/pg.users"; then echo t; else echo f; fi ;;
     *) echo 1 ;;
 esac
@@ -198,7 +202,8 @@ def env(tmp_path):
              ROOT=str(tmp_path / "root"), PYTHON=str(bin_ / "fakepython"),
              CONARY_SRC=str(src), LIMACTL=str(bin_ / "limactl"),
              REPO_VM_PORT="18443", TIMEOUT="20", POLL="1")
-    for k in ("STUB_DOWN", "STUB_PING_RC", "STUB_PING_FAILS", "STUB_CURL_RC", "STUB_NGINX_RC"):
+    for k in ("STUB_DOWN", "STUB_PING_RC", "STUB_PING_FAILS", "STUB_WARN", "STUB_CURL_RC", "STUB_NGINX_RC",
+              "STUB_PSQL_FAIL"):
         e.pop(k, None)
     return e
 
@@ -238,7 +243,7 @@ def up(env):
 # --- usage -----------------------------------------------------------------
 
 @pytest.mark.parametrize("args", [[], ["bogus"], ["up", "x"], ["destroy", "--bogus"],
-                                  ["status", "--yes"]])
+                                  ["status", "--yes"], ["deploy", "x"]])
 def test_usage(env, args):
     r = run(env, *args)
     assert r.returncode == 2
@@ -398,6 +403,120 @@ def test_real_nginx_template_renders_without_tokens(env):
     assert r.returncode == 0, r.stdout + r.stderr
 
 
+# --- admin password on the host --------------------------------------------
+
+def test_admin_password_is_copied_to_the_host_once(env, up):
+    pw = os.path.join(env["WORK"], "repo-vm", "admin-password")
+    vm = os.path.join(env["ROOT"], "etc/conary-repos/secret/admin-password")
+    assert open(pw).read() == open(vm).read() != ""
+    assert os.stat(pw).st_mode & 0o777 == 0o600
+    assert "repo-vm: hostpw: done" in up.stdout.splitlines()
+    again = run(env, "up")
+    assert "hostpw: already done" in again.stdout
+    # a changed password in the VM is copied over
+    with open(vm, "w") as f:
+        f.write("another-password\n")
+    third = run(env, "up")
+    assert "repo-vm: hostpw: done" in third.stdout.splitlines()
+    assert open(pw).read() == "another-password\n"
+    assert os.stat(pw).st_mode & 0o777 == 0o600
+    assert not [f for f in os.listdir(os.path.join(env["WORK"], "repo-vm")) if f.startswith("pw.")]
+
+
+def test_empty_vm_password_is_an_error(env, up):
+    vm = os.path.join(env["ROOT"], "etc/conary-repos/secret/admin-password")
+    open(vm, "w").close()
+    r = run(env, "up")
+    assert r.returncode != 0
+    assert "empty" in r.stderr
+    assert open(os.path.join(env["WORK"], "repo-vm", "admin-password")).read() != ""
+
+
+# --- admin probe -----------------------------------------------------------
+
+def test_psql_error_is_not_no_admin(env):
+    r = run(env, "up", STUB_PSQL_FAIL="1")
+    assert r.returncode != 0
+    assert "step admin failed" in r.stderr, r.stdout + r.stderr
+    assert "cannot query the database" in r.stdout + r.stderr
+    assert not os.path.exists(os.path.join(env["STUB_DIR"], "st", "adduser.argv"))
+    assert not os.path.exists(os.path.join(env["WORK"], "repo-vm", "admin-password"))
+
+
+def test_deploy_noise_is_still_nothing_to_deploy(env, up):
+    run(env, "deploy")
+    open(os.path.join(env["STUB_DIR"], "st", "systemctl.calls"), "w").close()
+    r = run(env, "deploy", STUB_WARN="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "nothing to deploy" in r.stdout, r.stdout + r.stderr
+    changing = [c for c in st(env, "systemctl.calls").splitlines()
+                if c.split()[0] in ("restart", "reload", "enable", "start")]
+    assert changing == []
+
+
+def test_fresh_database_gets_the_admin(env, up):
+    assert st(env, "pg.users").splitlines() == ["admin"]
+    assert "admin: done" in up.stdout
+
+
+# --- deploy ----------------------------------------------------------------
+
+def clear(env, name):
+    open(os.path.join(env["STUB_DIR"], "st", name), "w").close()
+
+
+def test_deploy_ships_rebuilds_restarts_and_runs_status(env, up):
+    clear(env, "systemctl.calls")
+    ncurl = len(open(os.path.join(env["STUB_DIR"], "curl.calls")).read().splitlines())
+    with open(os.path.join(env["CONARY_SRC"], "untracked.py"), "w") as f:
+        f.write("print(4)\n")
+    r = run(env, "deploy")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "source: done" in r.stdout and "build: done" in r.stdout
+    assert "nothing to deploy" not in r.stdout
+    restarts = [c for c in st(env, "systemctl.calls").splitlines() if c.startswith("restart")]
+    assert restarts == ["restart conary-repos"]
+    assert len(open(os.path.join(env["STUB_DIR"], "curl.calls")).read().splitlines()) > ncurl
+    assert "status: ok" in r.stdout
+    src = os.path.join(env["ROOT"], "opt/conary/src/untracked.py")
+    assert open(src).read() == "print(4)\n"
+
+
+def test_deploy_brings_a_stopped_server_back(env, up):
+    os.unlink(os.path.join(env["STUB_DIR"], "st", "active.conary-repos"))
+    r = run(env, "deploy")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "start: done" in r.stdout
+    assert os.path.exists(os.path.join(env["STUB_DIR"], "st", "active.conary-repos"))
+
+
+def test_deploy_unchanged_tree_does_nothing(env, up):
+    clear(env, "systemctl.calls")
+    n = len(calls(env))
+    r = run(env, "deploy")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "nothing to deploy" in r.stdout
+    changing = [c for c in st(env, "systemctl.calls").splitlines()
+                if c.split()[0] in ("restart", "reload", "daemon-reload", "enable", "start")]
+    assert changing == []
+    assert not [c for c in calls(env)[n:] if "source-extract" in c]
+
+
+@pytest.mark.parametrize("prep", ["missing", "stopped"])
+def test_deploy_needs_a_running_instance(env, prep):
+    if prep == "stopped":
+        assert run(env, "up").returncode == 0
+        assert run(env, "down").returncode == 0
+    r = run(env, "deploy")
+    assert r.returncode != 0
+    assert "up" in r.stderr
+    assert not [c for c in calls(env) if c[0] in ("create", "start")
+                and prep == "missing"]
+    if prep == "stopped":
+        assert [c[0] for c in calls(env)].count("start") == 1
+        assert open(os.path.join(env["STUB_DIR"], "instance")).read().strip() == "Stopped"
+
+
 # --- status ----------------------------------------------------------------
 
 def test_status_healthy(env, up):
@@ -459,6 +578,7 @@ def test_destroy_with_typed_name_deletes(env, up):
     assert r.returncode == 0, r.stderr
     assert [x for x in calls(env) if x[0] == "delete"] == [["delete", "-f", "conary-repo"]]
     assert not os.path.exists(os.path.join(env["WORK"], "repo-vm", "ca.crt"))
+    assert not os.path.exists(os.path.join(env["WORK"], "repo-vm", "admin-password"))
 
 
 def test_destroy_yes_skips_the_prompt(env, up):
@@ -478,7 +598,9 @@ def test_destroy_without_instance_deletes_nothing(env):
 
 def test_every_limactl_call_names_only_conary_repo(env, up):
     run(env, "status")
+    run(env, "deploy")
     run(env, "down")
+    run(env, "deploy")
     run(env, "up")
     run(env, "destroy", "--yes")
     seen = set()
@@ -515,9 +637,16 @@ def test_script_never_iterates_over_instances():
 
 
 def test_no_generated_secret_leaks(env, up):
-    r2 = run(env, "up")
-    r3 = run(env, "status")
-    outputs = [up.stdout, up.stderr, r2.stdout, r2.stderr, r3.stdout, r3.stderr]
+    outs = [up]
+    outs.append(run(env, "up"))
+    outs.append(run(env, "status"))
+    outs.append(run(env, "deploy"))                    # unchanged
+    with open(os.path.join(env["CONARY_SRC"], "untracked.py"), "w") as f:
+        f.write("print(99)\n")
+    outs.append(run(env, "deploy"))                    # changed
+    outs.append(run(env, "down"))
+    for r in outs:
+        assert r.returncode == 0, r.stdout + r.stderr
     password = open(os.path.join(env["ROOT"], "etc/conary-repos/secret/admin-password")).read()
     assert password.strip()
     # the password reached --add-user on stdin and nowhere else
@@ -527,21 +656,30 @@ def test_no_generated_secret_leaks(env, up):
     srvkey = open(os.path.join(env["ROOT"], "etc/pki/tls/private/conary-repos.key")).read()
     secrets = [password.strip()] + [k.splitlines()[1] for k in (cakey, srvkey)]
     assert all(len(s) > 20 for s in secrets)
-    blob = "\n".join(outputs) + open(os.path.join(env["STUB_DIR"], "limactl.calls")).read()
-    work = env["WORK"]
-    for d, _, files in os.walk(work):
+    stub = env["STUB_DIR"]
+    blob = "\n".join(r.stdout + r.stderr for r in outs)
+    for name in ("limactl.calls", "curl.calls"):
+        blob += open(os.path.join(stub, name)).read()
+    for name in ("systemctl.calls", "make.calls"):
+        blob += st(env, name)
+    for d, _, files in os.walk(env["WORK"]):
         for f in files:
+            if f == "admin-password" and d == os.path.join(env["WORK"], "repo-vm"):
+                continue
             blob += open(os.path.join(d, f), errors="replace").read()
     for s in secrets:
         assert s not in blob
     # stdin of every shell call (the script, the tar, nothing else)
-    for f in os.listdir(env["STUB_DIR"]):
+    for f in os.listdir(stub):
         if f.startswith("stdin."):
-            data = open(os.path.join(env["STUB_DIR"], f), errors="replace").read()
+            data = open(os.path.join(stub, f), errors="replace").read()
             for s in secrets:
                 assert s not in data
     # the ping script reads the password from a file, never from its argv
     assert st(env, "ping.pwfile").strip().endswith("etc/conary-repos/secret/admin-password")
+    # the host copy is the one allowed place, and only the password is there
+    assert open(os.path.join(env["WORK"], "repo-vm", "admin-password")).read() == password
+    assert not [f for f in os.listdir(os.path.join(env["WORK"], "repo-vm")) if f.endswith(".key")]
 
 
 def test_secret_files_and_work_dir_modes(env, up):
@@ -552,6 +690,8 @@ def test_secret_files_and_work_dir_modes(env, up):
     assert os.stat(os.path.join(root, "etc/conary-repos/secret")).st_mode & 0o077 == 0
     assert os.stat(os.path.join(env["WORK"], "repo-vm")).st_mode & 0o777 == 0o700
     assert os.stat(os.path.join(env["WORK"], "repo-vm", "ca.crt")).st_mode & 0o077 == 0
+    pw = os.path.join(env["WORK"], "repo-vm", "admin-password")
+    assert os.stat(pw).st_mode & 0o777 == 0o600
 
 
 def test_server_certificate_names_and_chain(env, up):

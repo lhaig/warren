@@ -9,11 +9,13 @@
 #   STEP: done              something was installed, written or started
 # Steps, in order: packages user selinux source build postgres database
 # certs vhost admin units nginx start.  Other commands: source-have HASH,
-# source-extract HASH (tar on stdin), ca-cert, status.
+# source-extract HASH (tar on stdin), ca-cert, admin-password, status.
 #
-# Secrets never leave the VM: the admin password is generated here into a
-# root-only file and reaches `server.py --add-user` on stdin; the CA key stays
-# in ${ROOT}/etc/pki/conary-repos/ca.key (0600).  Nothing prints either.
+# The admin password is generated here into a root-only file and reaches
+# `server.py --add-user` on stdin.  Only the admin-password command prints it
+# (the host writes that stdout straight into work/repo-vm/admin-password).
+# The CA key stays in ${ROOT}/etc/pki/conary-repos/ca.key (0600) and is never
+# printed.
 #
 # Test hooks: ROOT prefixes every path this script touches directly, PYTHON
 # names the interpreter, and the other commands come from PATH.
@@ -270,10 +272,28 @@ step_vhost() {
     fi
 }
 
+# Is there an admin?  Two queries: PostgreSQL resolves "users" when it parses
+# a statement, so one query naming it fails on a fresh database.  A psql error
+# is an error, never "no admin".
+admin_exists() {
+    local t has
+    t=$(pgsvc -c "select to_regclass('users') is not null") || die "cannot query the database"
+    case $t in
+    f) return 1 ;;
+    t) ;;
+    *) die "unexpected answer from the database: $t" ;;
+    esac
+    has=$(pgsvc -c "select exists (select 1 from users where username = 'admin')") ||
+        die "cannot query the database"
+    case $has in
+    t) return 0 ;;
+    f) return 1 ;;
+    *) die "unexpected answer from the database: $has" ;;
+    esac
+}
+
 step_admin() {
-    local has
-    has=$(pgsvc -c "select to_regclass('users') is not null and exists (select 1 from users where username = 'admin')" 2> /dev/null || true)
-    if [ "$has" = t ]; then
+    if admin_exists; then
         return 0
     fi
     if [ ! -f "$SECRET" ]; then
@@ -397,6 +417,7 @@ packages | user | selinux | build | postgres | database | certs | vhost | admin 
 source-have) step_source_have "${1:?hash}" ;;
 source-extract) step_source_extract "${1:?hash}" ;;
 ca-cert) cat "$CADIR/ca.crt" ;;
+admin-password) cat "$SECRET" ;;
 status) cmd_status ;;
 *) die "unknown step $cmd" ;;
 esac
