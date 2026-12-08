@@ -49,6 +49,7 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
 - `commit-conary.sh WORKDIR`, `check-conary.sh`, `conary_state.py`, `resolve_deps.py`, `recipes/conary/conary.recipe`: conary as a source-built trove (below).
 - `commit-group.sh WORKDIR`, `group_state.py`: the generated `group-bootstrap` group (below).
 - `boot-vm.sh qemu|lima IMAGE`, `boot_check.py`: boot the image and check the selftest line, on the macOS host (below).
+- `repo-vm.sh up|status|down|destroy`, `lib/repo-vm-guest.sh`: the hosted Conary repository in a Lima VM, on the macOS host (below).
 - `run-proof.sh`: the whole proof in one command, on the macOS host (below).
 - `tests/`: pytest tests (`-m "not slow"` skips the ones that start a server).
 
@@ -852,6 +853,66 @@ A rerun must never use a half-written artefact.
 | root | `/build/root` is built in place; `/build/root.ok` is removed first and written only after all 5 checks pass, `make-image.sh` refuses the default root without it | fixed |
 | image | `work/image.raw` and `image.env` are `.tmp` then `mv`; the two `mv` are not atomic together; `/build/image.raw` is rebuilt in place but only the copy in `work/` is used | ok |
 | boot | logs only | ok |
+
+## The hosted repository VM (repo-vm.sh)
+
+Phase 5 (US-006): a Conary repository server in a Lima VM that the host and
+the devenv container can reach over verified TLS.
+
+    ./repo-vm.sh up        # create/start the Lima instance conary-repo and provision it
+    ./repo-vm.sh status    # 0 only when everything below is healthy
+    ./repo-vm.sh down      # stop the VM, keep its state
+    ./repo-vm.sh destroy [--yes]   # delete the VM; asks "type conary-repo to confirm" on stdin
+
+The instance is `conary-repo` only (a constant: no override, `limactl list` is
+never iterated, no other name is ever passed to `limactl`): Fedora 45,
+aarch64, vz, 40 GiB, no host mounts, 2 CPUs, 4 GiB (`REPO_VM_CPUS`,
+`REPO_VM_MEMORY`). The generated Lima file is `work/repo-vm/conary-repo.yaml`.
+Only guest port 443 is forwarded, to `127.0.0.1:REPO_VM_PORT` (8443); the rule
+`guestPortRange [1,65535] ignore: true` after it stops Lima from also
+forwarding gunicorn (7720, plain http, no nginx rules) and PostgreSQL (5432).
+The URL is `https://127.0.0.1:8443/conary/`; a client uses repository name
+`localhost` (label `localhost@bootstrap:fc45`) and the user `admin`.
+
+What `up` provisions, in order (each step prints `<step>: done` or
+`<step>: already done`; a second `up` changes no package, file, unit or row):
+
+| step | what |
+| --- | --- |
+| instance | `limactl create` + `start` when missing, `start` when stopped |
+| packages | the devenv list: python3-{psycopg2,gunicorn,webob,pycryptodomex}, postgresql-server, nginx, openssl, and gcc/make/-devel to build |
+| user | system user `conary` (service user and PostgreSQL role) |
+| selinux | port 7720 labelled `http_port_t` and `httpd_can_network_relay` on; SELinux stays enforcing |
+| source | the checkout (`git ls-files -co --exclude-standard`: no `.git`, `tmp/`, host-built `.so`) as a tar on stdin into `/opt/conary/src`, skipped when the content hash matches the VM's |
+| build | `make` of the extensions in the VM (the cython `.c` files are checked in; cython is not needed), `conary/constants.py`, an import check as `conary` |
+| postgres, database | `postgresql-setup --initdb`; role and database `conary`; unix-socket peer auth, so there is no database password at all |
+| certs | a private CA (10 years) and a server cert (SAN `IP:127.0.0.1`, `DNS:localhost`, `DNS:host.docker.internal`), generated only when missing or expiring |
+| vhost | `/etc/conary-repos/vhosts/localhost` (the file is named after the serverName, because dispatch uses `X-Conary-Servername`), `gunicorn.conf`, `nginx-includes`; no `proxyAllowedUpstreams` (not a proxy) |
+| admin | `server.py --add-user admin --admin` as `conary`, password on stdin; no anonymous user (D-3) |
+| units | `conary-repos.service` and `/etc/sysconfig/conary-repos` from `extra/repos`, plus a drop-in setting `PYTHONPATH=/opt/conary/src` |
+| nginx | `extra/repos/nginx-site.conf` rendered with `sed`, compared by content with the installed file, `nginx -t`, reload only on change |
+| start | postgresql, conary-repos, nginx enabled and active |
+| hostca | the public CA certificate copied to `work/repo-vm/ca.crt` |
+
+`status` needs postgresql, conary-repos and nginx active (each failing unit is
+named), an authenticated `checkVersion` and trove listing as `admin` (run
+inside the VM: the host cannot import Conary, whose C extensions are Linux
+ELF, and the password is read from a root-only file there, never passed as an
+argument), and a `curl --cacert work/repo-vm/ca.crt` through the forwarded host
+port (any HTTP status proves the forward and the certificate; verification is
+never disabled). Exit 3 when unhealthy.
+
+Secrets stay in the VM: the admin password in `/etc/conary-repos/secret/admin-password`
+(root, 0600) and the CA and server keys under `/etc/pki`. `work/repo-vm/`
+(mode 700) holds the public `ca.crt`, the yaml and logs only. `destroy` removes
+those host files with the VM. The guest provisioner runs through
+`limactl shell --workdir / conary-repo sudo bash /usr/local/libexec/repo-vm-guest.sh STEP`;
+`tests/test_repo_vm_sh.py` runs the same script locally against a fake
+`limactl` and fake `dnf`/`systemctl`/`psql`/`semanage` (`ROOT=` prefix).
+
+Environment: `WORK`, `REPO_VM_PORT`, `REPO_VM_CPUS`, `REPO_VM_MEMORY`,
+`CONARY_SRC` (default `../conary`), `TIMEOUT` (900 s), `POLL`, `LIMACTL`, `CURL`.
+Exit: 0 ok, 1 failure, 2 usage, 3 status unhealthy, 4 destroy not confirmed.
 
 ## Licence
 
