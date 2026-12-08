@@ -53,6 +53,9 @@ def env(tmp_path):
     e = dict(os.environ, CONARY_SRC=str(src), DEVENV=str(devenv), BOOT_VM=str(boot),
              STUB_DIR=str(stub), STUB_FAIL_MATCH="")
     e["_script"] = str(d / "run-proof.sh")
+    # an exported REPO_MODE on the host must not switch the default tests
+    e.pop("REPO_MODE", None)
+    e.pop("REPO_URL", None)
     return e
 
 
@@ -233,3 +236,141 @@ def test_missing_work_dir_is_created(env):
     rc, out = run(env, "--only", "fetch")
     assert rc == 0, out
     assert os.path.isdir(work(env))
+
+
+# --- hosted repository mode (5.9)
+
+URL = "https://host.docker.internal:8443/conary/"
+PW = "s3cr3t-tok-9f8a7b6c5d4e"
+PREFIX = "env REPO_MODE=hosted REPO_URL=%s " % URL
+REPO_USING = {"commit-capsules", "commit-conary", "check-conary", "commit-group",
+              "install-root"}
+
+
+def vm_files(env, pw=PW):
+    d = os.path.join(work(env), "repo-vm")
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "ca.crt"), "w").write("CA\n")
+    open(os.path.join(d, "admin-password"), "w").write(pw + "\n")
+
+
+def argvs(env):
+    return [x.split(" | ")[0] for x in calls(env)]
+
+
+def test_hosted_flag_prefixes_exactly_the_repo_using_calls(env):
+    vm_files(env)
+    rc, out = run(env, "--repo", "hosted")
+    assert rc == 0, out
+    assert "run-proof: repository hosted %s" % URL in out
+    a = argvs(env)
+    assert len(a) == 10
+    for line in a:
+        uses = any(n in line for n in REPO_USING)
+        assert (PREFIX in line) == uses, line
+    assert "devenv --root %sbash /distro/install-root.sh /distro/work --force" % PREFIX in a
+    assert "devenv %sbash /distro/commit-capsules.sh /distro/work" % PREFIX in a
+    assert "devenv --root bash /distro/make-image.sh" in a
+
+
+def test_repo_mode_env_equals_flag(env):
+    vm_files(env)
+    rc, out = run(env, "--repo", "hosted")
+    flag = argvs(env)
+    os.remove(os.path.join(env["STUB_DIR"], "calls.log"))
+    rc, out = run(dict(env, REPO_MODE="hosted"))
+    assert rc == 0, out
+    assert argvs(env) == flag
+
+
+def test_flag_wins_over_env(env):
+    rc, out = run(dict(env, REPO_MODE="hosted"), "--repo", "local")
+    assert rc == 0, out
+    assert not any("REPO_MODE" in l for l in calls(env))
+    assert "repository hosted" not in out
+
+
+def test_local_mode_prints_nothing_extra_and_has_no_prefix(env):
+    rc, out = run(env, "--repo", "local")
+    assert rc == 0
+    assert "repository" not in out
+    assert not any("REPO_" in l for l in calls(env))
+
+
+@pytest.mark.parametrize("args,e", [(["--repo", "bogus"], {}), ([], {"REPO_MODE": "bogus"}),
+                                    (["--repo"], {})])
+def test_bad_repo_mode_exits_2(env, args, e):
+    rc, out = run(dict(env, **e), *args)
+    assert rc == 2 and "usage" in out
+    assert calls(env) == []
+
+
+@pytest.mark.parametrize("url", ["http://host.docker.internal:8443/conary/",
+                                 "https://h/conary/ x", "https://h/\nuser x y",
+                                 "ftp://h/", "https://", "https://h:8443"])
+def test_bad_repo_url_exits_2(env, url):
+    vm_files(env)
+    rc, out = run(dict(env, REPO_URL=url), "--repo", "hosted")
+    assert rc == 2 and "REPO_URL" in out
+    assert calls(env) == []
+
+
+def test_repo_url_override_is_passed(env):
+    vm_files(env)
+    u = "https://127.0.0.1:9443/conary/"
+    rc, out = run(dict(env, REPO_URL=u), "--repo", "hosted", "--only", "group")
+    assert rc == 0, out
+    assert argvs(env) == ["devenv env REPO_MODE=hosted REPO_URL=%s bash "
+                          "/distro/commit-group.sh /distro/work" % u]
+
+
+@pytest.mark.parametrize("missing", ["ca.crt", "admin-password"])
+@pytest.mark.parametrize("empty", [False, True])
+def test_missing_vm_files_exit_2_naming_the_file(env, missing, empty):
+    vm_files(env)
+    p = os.path.join(work(env), "repo-vm", missing)
+    if empty:
+        open(p, "w").close()
+    else:
+        os.remove(p)
+    rc, out = run(env, "--repo", "hosted", "--only", "repo")
+    assert rc == 2
+    assert missing in out and "repo-vm.sh up" in out
+    assert calls(env) == []
+
+
+@pytest.mark.parametrize("stage", ["fetch", "recipes", "image", "boot-qemu"])
+def test_hosted_non_repo_stages_do_not_need_the_files(env, stage):
+    rc, out = run(env, "--repo", "hosted", "--only", stage)
+    assert rc == 0, out
+    assert not any("REPO_MODE" in l for l in calls(env))
+
+
+def test_hosted_from_image_does_not_need_the_files(env):
+    rc, out = run(env, "--repo", "hosted", "--from", "image")
+    assert rc == 0, out
+
+
+def test_hosted_from_group_needs_the_files(env):
+    rc, out = run(env, "--repo", "hosted", "--from", "group")
+    assert rc == 2 and "repo-vm.sh up" in out
+
+
+def test_hosted_password_never_in_calls_logs_or_output(env):
+    vm_files(env)
+    rc, out = run(env, "--repo", "hosted")
+    assert rc == 0, out
+    assert PW not in out
+    assert PW not in open(os.path.join(env["STUB_DIR"], "calls.log")).read()
+    ld = os.path.join(work(env), "proof", "logs")
+    for f in os.listdir(ld):
+        assert PW not in open(os.path.join(ld, f)).read()
+
+
+def test_hosted_stage_times_printed(env):
+    vm_files(env)
+    rc, out = run(env, "--repo", "hosted")
+    for s in STAGES:
+        assert "PASS %s (" % s in out
+    assert "stage times" in out and "total" in out
+    assert "repo " in out.split("stage times")[1]

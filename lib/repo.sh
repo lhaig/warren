@@ -22,6 +22,12 @@
 #   REPO_ARCH  [aarch64]                the flavour's instruction set
 #   SRC        [/src]                   conary checkout
 #   POLICY     [$CONARY_POLICY_PATH or /policy]
+#   REPO_MODE  [local]                  local: a server on 127.0.0.1;
+#                                       hosted: the repository VM (repo-vm.sh),
+#                                       no server is started, admin user
+#   REPO_URL   [https://host.docker.internal:8443/conary/]   hosted only
+#   REPO_CA    [/distro/work/repo-vm/ca.crt]          hosted: trustedCerts
+#   REPO_PWFILE [/distro/work/repo-vm/admin-password] hosted: admin password
 
 : "${BOOT:=/build/bootstrap}"
 : "${REPO_PORT:=17710}"
@@ -29,8 +35,13 @@
 : "${REPO_ARCH:=aarch64}"
 : "${SRC:=/src}"
 : "${POLICY:=${CONARY_POLICY_PATH:-/policy}}"
+: "${REPO_MODE:=local}"
+: "${REPO_URL:=https://host.docker.internal:8443/conary/}"
+: "${REPO_CA:=/distro/work/repo-vm/ca.crt}"
+: "${REPO_PWFILE:=/distro/work/repo-vm/admin-password}"
 REPO_HOST=${REPO_LABEL%%@*}
 REPO_USER=bootstrap
+if [ "$REPO_MODE" = hosted ]; then REPO_USER="admin"; fi
 REPO_SERVER_PID=
 
 repo_log() { echo "repo: $*" >&2; }
@@ -65,8 +76,31 @@ repo_render_config() {
         rm -rf "${BOOT:?}/etc/components/$sub"
         cp -R "$SRC/config/components/$sub" "$BOOT/etc/components/$sub"
     done
-    local pw
-    pw=$(cat "$BOOT/etc/password")
+    local pw repo_map=http://127.0.0.1:$REPO_PORT/conary/ trusted=
+    if [ "$REPO_MODE" = hosted ]; then
+        local f
+        for f in "$REPO_PWFILE" "$REPO_CA"; do
+            [ -s "$f" ] || {
+                repo_log "hosted repository: $f is missing or empty; on the host run repo-vm.sh up"
+                return 1
+            }
+        done
+        # REPO_URL goes into the rc file: no space, newline or other scheme
+        case $REPO_URL in
+        https://*[!A-Za-z0-9.:/_-]* | https://)
+            repo_log "REPO_URL must look like https://host:port/conary/ (got '$REPO_URL')"
+            return 1 ;;
+        https://*) ;;
+        *)
+            repo_log "REPO_URL must look like https://host:port/conary/ (got '$REPO_URL')"
+            return 1 ;;
+        esac
+        pw=$(cat "$REPO_PWFILE")
+        repo_map=$REPO_URL
+        trusted="trustedCerts      $REPO_CA"
+    else
+        pw=$(cat "$BOOT/etc/password")
+    fi
     cat > "$BOOT/serverrc" <<RC
 port              $REPO_PORT
 serverName        $REPO_HOST
@@ -83,7 +117,7 @@ installLabelPath  $REPO_LABEL
 buildFlavor       is: $REPO_ARCH
 name              Conary Bootstrap
 contact           bootstrap@example.invalid
-repositoryMap     $REPO_HOST http://127.0.0.1:$REPO_PORT/conary/
+repositoryMap     $REPO_HOST $repo_map
 user              $REPO_HOST $REPO_USER $pw
 tmpDir            $BOOT/tmp
 buildPath         $BOOT/builds
@@ -98,6 +132,7 @@ componentDirs     $BOOT/etc/components
 siteConfigPath    $BOOT/etc/site
 defaultMacros     $SRC/config/macros
 RC
+    [ -z "$trusted" ] || echo "$trusted" >> "$BOOT/conaryrc"
     chmod 600 "$BOOT/conaryrc" "$BOOT/serverrc"
     mkdir -p "$BOOT/home"
     ln -sfn ../conaryrc "$BOOT/home/.conaryrc"
@@ -111,6 +146,11 @@ RC
 # repo_init: create the layout, render the config, create the user (once)
 repo_init() {
     mkdir -p "$BOOT"/{repo/contents,tmp,logs,home,buildroot,builds,cache,baseclasses,checkouts,etc}
+    if [ "$REPO_MODE" = hosted ]; then
+        # the VM has its own admin user; nothing local to create
+        repo_render_config
+        return
+    fi
     if [ ! -s "$BOOT/etc/password" ]; then
         (umask 077; python3 -c 'import secrets; print(secrets.token_hex(16))' \
             > "$BOOT/etc/password")
@@ -132,10 +172,33 @@ repo_pid_is_ours() {
         tr '\0' ' ' < "/proc/$1/cmdline" | grep -q 'conary/server/server.py'
 }
 
+# repo_probe: hosted mode, check that the VM answers over verified TLS (the CA
+# in $REPO_CA, hostname checked).  Any HTTP status counts, 401 and 403 included.
+repo_probe() {
+    local why
+    why=$(python3 -c '
+import http.client, ssl, sys, urllib.parse
+url, ca = sys.argv[1:3]
+u = urllib.parse.urlsplit(url)
+try:
+    ctx = ssl.create_default_context(cafile=ca)
+    c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=5, context=ctx)
+    c.request("GET", u.path or "/")
+    c.getresponse().read()
+except Exception as e:
+    print("%s: %s" % (type(e).__name__, e))
+    sys.exit(1)
+' "$REPO_URL" "$REPO_CA" 2>&1) || {
+        repo_log "cannot reach the hosted repository at $REPO_URL ($why); on the host run repo-vm.sh status, or repo-vm.sh up (the certificate covers host.docker.internal, localhost and 127.0.0.1 only)"
+        return 1
+    }
+}
+
 # repo_start: start the server on 127.0.0.1; a server left by a crashed run
 # (recorded in $BOOT/server.pid) is stopped, anything else on the port is an
 # error
 repo_start() {
+    [ "$REPO_MODE" != hosted ] || { repo_probe; return; }
     local old
     old=$(cat "$BOOT/server.pid" 2>/dev/null || true)
     if repo_pid_is_ours "$old"; then
@@ -166,6 +229,7 @@ repo_start() {
 
 # repo_stop: kill the server this shell started and wait for it
 repo_stop() {
+    [ "$REPO_MODE" != hosted ] || return 0
     local pid=${REPO_SERVER_PID:-}
     if [ -n "$pid" ]; then
         kill "$pid" 2>/dev/null || true

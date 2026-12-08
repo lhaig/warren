@@ -213,7 +213,8 @@ a copy in `checkouts/` (a hard link cannot cross filesystems), so
 
 ### Config
 
-`lib/repo.sh` renders `conaryrc` and `serverrc` from `BOOT`, `REPO_PORT`
+`lib/repo.sh` also has a hosted mode (`REPO_MODE=hosted`, `REPO_URL`,
+`REPO_CA`, `REPO_PWFILE`; see "Hosted repository mode"). It renders `conaryrc` and `serverrc` from `BOOT`, `REPO_PORT`
 (default `17710`), `REPO_LABEL`, `REPO_ARCH`, `SRC` (`/src`) and `POLICY`
 (`$CONARY_POLICY_PATH` or `/policy`). `conaryrc` holds: `root`
 `$BOOT/buildroot`, `buildLabel`/`installLabelPath` the label, `buildFlavor is:
@@ -795,6 +796,7 @@ Runs on the macOS host (bash 3.2 is enough), from this directory:
     ./run-proof.sh --from image         # image and both boots
     ./run-proof.sh --only group
     ./run-proof.sh --clean --from fetch
+    ./run-proof.sh --repo hosted        # repository on the repo VM, see below
 
 The conary checkout is `CONARY_SRC` (default `../conary`, must hold
 `devenv/run`). `DEVENV` and `BOOT_VM` replace `devenv/run` and `boot-vm.sh`
@@ -820,6 +822,48 @@ later and exits with that status. At the end a time table and the total, then
 `SELECTED STAGES PASSED: a..b` instead, never `ALL`. An unknown stage, a missing
 argument or `--from` with `--only` is a usage error (exit 2). Logs are
 `work/proof/logs/<n>-<stage>.log`, rewritten on each run.
+
+### Hosted repository mode
+
+`--repo hosted` (or `REPO_MODE=hosted`; the flag wins; the default is `local`,
+any other value is a usage error, exit 2) runs the `repo`, `conary`, `group` and
+`root` stages against the repository VM of `repo-vm.sh` instead of a local
+server. Local mode is unchanged.
+
+    ./repo-vm.sh up                     # once; work/repo-vm/ca.crt and admin-password appear
+    ./run-proof.sh --repo hosted
+    REPO_MODE=hosted REPO_URL=https://127.0.0.1:8443/conary/ ./run-proof.sh --only repo
+
+- `REPO_URL` (default `https://host.docker.internal:8443/conary/`) must be
+  `https://host[:port]/path`, else exit 2. The certificate covers
+  `host.docker.internal`, `localhost` and `127.0.0.1` only; another host name
+  fails TLS verification (which is never switched off).
+- When one of those four stages is in range, `work/repo-vm/ca.crt` and
+  `work/repo-vm/admin-password` must exist and be non-empty (exit 2 naming the
+  file and `repo-vm.sh up`). The host only tests that they exist.
+- devenv/run passes no environment, so those stages are run as
+  `devenv/run [--root] env REPO_MODE=hosted REPO_URL=<url> bash ...`;
+  `fetch`, `recipes` and `image` are not given it. The runner prints
+  `run-proof: repository hosted <url>` before the stages.
+- In the container `lib/repo.sh` renders `$BOOT/conaryrc` (mode 0600, on the
+  container volume, re-rendered at every stage start, removed by `--clean`) with
+  `repositoryMap localhost <url>`, `trustedCerts /distro/work/repo-vm/ca.crt`
+  and `user localhost admin <password>`; the label stays
+  `localhost@bootstrap:fc45`. The password is read from
+  `/distro/work/repo-vm/admin-password` by the shell inside the container and
+  is on no command line, in no log and in no other file. No local server is
+  started, no local user is created, `repo_stop` does nothing.
+- `repo_start` is a TLS reachability probe (CA verified, host name checked, 5 s;
+  any HTTP status, 401 included, counts as up). If it fails, the stage stops
+  before anything is committed:
+  `repo: cannot reach the hosted repository at <url> (<reason>); on the host
+  run repo-vm.sh status, or repo-vm.sh up ...`. `--from` and `--only` get the
+  same check, since every stage script calls `repo_start` first.
+- Resume works as in local mode: the stage state queries (`capsule_state.py`,
+  `conary_state.py`, `group_state.py`) read `repo_conary rq` output, which now
+  asks the hosted repository; a repeated `repo` stage commits nothing new.
+- The per-stage `PASS <stage> (<s>s)` lines and the time table are printed in
+  both modes; compare the `repo` figure with the local one.
 
 ### Resume rules
 
