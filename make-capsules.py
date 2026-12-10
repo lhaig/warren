@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """make-capsules.py WORKDIR: write WORKDIR/recipes/<name>/<name>.recipe.
 
-See capsules.py and the README for the mapping rules.
+See capsules.py and docs/build-notes.md for the mapping rules.
 """
 import os
 import sys

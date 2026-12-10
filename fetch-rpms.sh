@@ -11,7 +11,7 @@
 # Run inside the conary devenv container:
 #   devenv/run bash /distro/fetch-rpms.sh /distro/roots.txt /distro/work
 #
-# Resolution method (checked empirically, see README): `dnf install
+# Resolution method (checked empirically, see docs/build-notes.md): `dnf install
 # --downloadonly` against an EMPTY installroot. The installroot holds no
 # installed packages, so every alternative provider is chosen for an empty
 # system and not biased by the container's installed set. It needs no root.

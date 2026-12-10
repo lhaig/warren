@@ -396,7 +396,7 @@ def test_real_nginx_template_renders_without_tokens(env):
             real = os.path.join(base, "extra", "repos")
             break
     if not real:
-        pytest.skip("no conary checkout next to conary-distro")
+        pytest.skip("no conary checkout next to warren")
     for name in os.listdir(real):
         shutil.copy(os.path.join(real, name), os.path.join(env["CONARY_SRC"], "extra", "repos", name))
     r = run(env, "up")

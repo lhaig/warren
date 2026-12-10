@@ -12,7 +12,7 @@
 # the cooked conary.  The group version is a content digest (group_state.py
 # version): the same content prints "skip", a changed manifest, conary or
 # recipe setting recooks.  Dependency checking and path-conflict checking are
-# on (see the README).  After the cook the group's members must be the
+# on (see docs/build-notes.md).  After the cook the group's members must be the
 # manifest names plus conary.  Log: $BOOT/logs/group.log.
 set -euo pipefail
 

@@ -6,7 +6,7 @@
 #
 # WORKDIR holds manifest.tsv and recipes/<name>/ (make-capsules.py).  The
 # repository, its config and the per-package logs are under $BOOT
-# (default /build/bootstrap, see lib/repo.sh and README.md).  Per capsule, in
+# (default /build/bootstrap, see lib/repo.sh and docs/build-notes.md).  Per capsule, in
 # manifest order: skip it if the binary trove name=version is already on the
 # label; cook only if its :source is already committed; otherwise check it
 # out in a scratch directory under $BOOT/checkouts, add the recipe and the

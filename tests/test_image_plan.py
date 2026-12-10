@@ -1,4 +1,4 @@
-"""image_plan.py: the pure parts of make-image.sh (task 4.9)."""
+"""image_plan.py: the pure parts of make-image.sh."""
 import json
 import os
 import subprocess

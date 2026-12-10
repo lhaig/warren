@@ -1,0 +1,1004 @@
+# Warren build notes
+
+How each stage of the Warren build works, and why. Start with the
+[README](../README.md).
+
+The build takes a pinned, dependency-complete Fedora 45 RPM set for aarch64 and
+turns it into Conary capsule troves and a bootable image. Generated artefacts go
+in `work/`, which is gitignored.
+
+Everything runs in the Fedora 45 container of the sibling `conary` checkout,
+which mounts this repo read-write at `/distro`. Run these from the `conary`
+checkout (`devenv/run` is documented in `conary/devenv/README.md`):
+
+    # fetch the pinned set (needs the network), writes work/rpms/ and work/manifest.tsv
+    devenv/run bash /distro/fetch-rpms.sh /distro/roots.txt /distro/work
+
+    # re-fetch exactly the NEVRAs of a manifest, fail if any sha256 differs
+    devenv/run bash /distro/fetch-rpms.sh --manifest /distro/work/manifest.tsv \
+        /distro/roots.txt /distro/work
+
+    # offline closure check, size of each root's tree, weak deps of some rpms
+    devenv/run python3 /distro/closure.py check /distro/work/rpms --roots /distro/roots.txt --oracle
+    devenv/run python3 /distro/closure.py subtrees /distro/work/rpms /distro/roots.txt
+    devenv/run python3 /distro/closure.py weakdeps /distro/work/rpms systemd
+
+    # one CapsuleRecipe per manifest line under work/recipes/<name>/
+    devenv/run python3 /distro/make-capsules.py /distro/work
+
+    # commit and cook every capsule into the local repository
+    devenv/run bash /distro/commit-capsules.sh /distro/work
+
+    # dependency proof: an rpm requirement is a Conary dependency (needs root for rpm's chroot)
+    devenv/run --root bash /distro/dep-proof.sh /distro/work
+
+    # tests (offline; build tiny rpms with rpmbuild) and lint
+    devenv/run sh -c 'cd /distro && python3 -m pytest -q tests'
+    devenv/run python3 -m pyflakes /distro/closure.py /distro/manifest.py /distro/capsules.py /distro/make-capsules.py /distro/capsule_state.py /distro/depproof.py /distro/conary_state.py /distro/group_state.py /distro/resolve_deps.py /distro/tests
+    shellcheck -x run-proof.sh fetch-rpms.sh commit-capsules.sh commit-conary.sh commit-group.sh check-conary.sh dep-proof.sh lib/repo.sh        # on the host, shellcheck is not in the container
+
+## Files
+
+- `roots.txt`: root package names, each with a reason. No dnf.
+- `fetch-rpms.sh ROOTS WORKDIR`: resolve, download, write the manifest, check.
+- `fetch-rpms.sh --manifest MANIFEST ROOTS WORKDIR`: pinned re-fetch.
+- `closure.py`: the offline closure checker (library and CLI, stdlib plus the
+  `rpm` python module).
+- `manifest.py`: write, read and verify `manifest.tsv`.
+- `make-capsules.py WORKDIR`, `capsules.py`: the capsule recipe generator.
+- `commit-capsules.sh WORKDIR`, `lib/repo.sh`, `capsule_state.py`: the repository stage (below).
+- `dep-proof.sh WORKDIR`, `depproof.py`: the dependency proof (below).
+- `commit-conary.sh WORKDIR`, `check-conary.sh`, `conary_state.py`, `resolve_deps.py`, `recipes/conary/conary.recipe`: conary as a source-built trove (below).
+- `commit-group.sh WORKDIR`, `group_state.py`: the generated `group-bootstrap` group (below).
+- `boot-vm.sh qemu|lima IMAGE`, `boot_check.py`: boot the image and check the selftest line, on the macOS host (below).
+- `repo-vm.sh up|status|deploy|down|destroy`, `lib/repo-vm-guest.sh`: the hosted Conary repository in a Lima VM, on the macOS host (below).
+- `run-proof.sh`: the whole proof in one command, on the macOS host (below).
+- `tests/`: pytest tests (`-m "not slow"` skips the ones that start a server).
+
+## Manifest
+
+`work/manifest.tsv`: one line per rpm, tab separated, no header:
+`name  epoch  version  release  arch  sha256`, sorted by name in plain codepoint
+order, names unique. **Epoch is a decimal integer, `0` when the rpm has no
+Epoch tag** (never empty); make-capsules.py reads it this way. The rpm
+file is `work/rpms/<name>-<version>-<release>.<arch>.rpm` (no epoch).
+
+## How the closure is resolved
+
+`dnf --installroot=/build/fetch-root --use-host-config --releasever=45
+--setopt=install_weak_deps=False --setopt=destdir=<staging> install --downloadonly`.
+
+- The installroot is recreated empty on every run and its rpmdb must list 0
+  packages, so alternative providers are chosen for an empty system, not for the
+  container's installed set. dnf and its cache live on the `/build` volume (the
+  dnf cache would otherwise be lost with each container run).
+- The container is native aarch64; the script asserts it instead of forcing an
+  arch. The set holds only `aarch64` and `noarch` rpms, one rpm per name.
+- Rejected, observed on this container: `dnf download --resolve --alldeps`
+  downloads every provider of a capability. It produced 222 rpms including both
+  `coreutils` and `coreutils-single`, and both `systemd-sysusers` and
+  `systemd-standalone-sysusers`, which conflict (rpm's `ts.check()` reports
+  them). `install --downloadonly` picks one provider and needs no root.
+- `install_weak_deps=False` is honoured: for example systemd Recommends
+  `dbus` and `systemd-resolved` and neither is in the set (the script prints
+  every weak dependency of cloud-init, systemd and openssh-server that is absent).
+- `dnf` also accepts `--arch` only as a single value, hence no `--arch` flag.
+- Files go to `work/rpms.new`, are checked, and replace `work/rpms` only on
+  success, so stale rpms never mix in. `FETCH_REFRESH=1` forces a metadata refresh.
+
+## The closure check (closure.py)
+
+Every requirement of every rpm (what `rpm -qp --requires` prints, including
+`Requires(pre/post/...)` and rich dependencies) must be met by the set:
+
+- A package satisfies its own requires.
+- Versions are compared by rpm itself (`rpm.ds(...).Compare`): epoch, omitted
+  release matching any release, an unversioned provide satisfying any range.
+- File requirements match an exact path in some file list or a path-shaped
+  provide; symlinks are not resolved (rpm does not).
+- `rpmlib(...)` is satisfied by rpm, not by a package. The feature list comes
+  from `rpm --showrc` of the container's rpm 6.1, the rpm that installs the set
+  (`rpm.ds.Rpmlib()` segfaults on 6.1). `rpmlib(X) <= v` needs the feature
+  version to overlap.
+- `RPMSENSE_MISSINGOK` requirements are skipped as not mandatory.
+- Rich dependencies: and, or, if, if-else, unless, unless-else, with, without,
+  nested. `with`/`without` are evaluated per providing package.
+- Declared `Conflicts` between packages of the set are also reported (rpm's
+  `ts.check()` aborts on them); rich Conflicts are not evaluated.
+- Set rules: one rpm per name, arch aarch64 or noarch, no dnf, dnf5, libdnf5,
+  python3-libdnf5 or dnf-data, every root present (by name or virtual provide).
+
+Failures are printed as `<requiring NEVRA>: <requirement>` and exit 1.
+`--oracle` also runs rpm's own `ts.check()` over the same headers in a scratch
+root and fails if the two disagree; rpm 6.1 aborts an install on any unmet
+requirement, so this proves the evaluator matches the rpm that installs the set.
+
+## Findings that later stages depend on
+
+- `kernel-core` hard-requires `dracut >= 027`, so dracut (and kmod, cpio, ...)
+  is in the closure although it is not a root. The initramfs is still built in
+  the container. rpm needs the closure complete, so it cannot be dropped.
+- Kernel config (7.3.x aarch64): `virtio_blk`, `virtio_pci` and `ext4` are built
+  in; `virtio_net` and `vfat` (for the ESP) are modules in `kernel-modules-core`,
+  which is xz-compressed, so the initramfs builder needs xz-capable kmod.
+- Networking for cloud-init and Lima: `systemd-networkd` is a root; the boot
+  proof below shows that it suffices.
+
+## Capsule recipes (make-capsules.py)
+
+`make-capsules.py WORKDIR` reads `WORKDIR/manifest.tsv` and writes, per line,
+`WORKDIR/recipes/<name>/<name>.recipe`: a `CapsuleRecipe` subclass with
+`name` = the rpm name, `version` = the mapped version and one
+`r.addCapsule('<name>-<version>-<release>.<arch>.rpm')`. Output is
+deterministic (sorted, no timestamps) and rerunnable: it overwrites its own
+recipes, removes `recipes/<name>` directories whose name is no longer in the
+manifest, and leaves other files in surviving directories (such as a `CONARY`
+state file) alone. The whole manifest is validated first (names, versions,
+collisions, rpm present with the manifest's sha256), so a failure writes and
+removes nothing. Failures print `make-capsules: '<name>'-'<epoch>':'<version>'-'<release>'.'<arch>': <reason>` (each field quoted with repr, so a hostile value cannot forge the line)
+and exit 1.
+
+The recipe header comment records the NEVRA and sha256. **The rpm epoch and
+release are not part of the Conary version**: Conary's own source and build
+counts form the release (`1.3.1~rc1-1-1`).
+
+### How the rpm reaches the cook
+
+The rpm is placed **next to the recipe** as a regular file: a hard link to
+`work/rpms/` (no extra disk; a copy would double the 177 MB of rpms), with a
+copy fallback if linking fails (different filesystem). A local `cvc cook`
+searches the recipe's directory first. Not a symlink: `cvc add` rejects
+absolute symlink targets, and commit-capsules.sh has to commit the rpm into `:source` as
+a regular file. `sourceSearchDir /distro/work/rpms` in the cfg would also work
+for a local cook, but is not enough for a commit. On a rerun a file with the
+right sha256 is kept; anything else (wrong content, a symlink) is replaced.
+
+### Version mapping
+
+Taken from `conary/versions.py` (`Revision` parsing, the version field accepts
+only `[A-Za-z0-9]` and `()+,.;_~`) and `conary/build/loadrecipe.py`
+(`_validateRecipe` rejects `-` in `recipe.version`). **`~` is legal**; `~rc1` cooks and `libtommath=1.3.1~rc1` parses as a
+troveSpec. rpm versions are `[A-Za-z0-9._+~^]`, so only `^` needs mapping:
+
+| rpm version | Conary version | rule |
+| --- | --- | --- |
+| `2.25` | `2.25` | unchanged |
+| `1.3.1~rc1` | `1.3.1~rc1` | `~` unchanged |
+| `2026.2.92_v9.0.319` | same | `_` unchanged |
+| `1.0+git` | same | `+` unchanged |
+| `1.0^git123` | `1.0_git123` | `^` becomes `_` |
+| `1-2`, empty, quotes, `\`, newline, `/`, `:`, `@`, space, `(),;$` | rejected | ValueError |
+
+`^` -> `_` is not injective on purpose: if one package maps two versions to
+one string (`1.0^a`, `1.0_a`) the generator fails naming both. `(),;` are legal
+to Conary but are troveSpec and shell hazards, so they are rejected. Conary
+orders versions by timestamp, not by string, so rpm's `~` and `^` ordering is
+not reproduced. The real manifest has one `~` and one `_`, no `^`.
+
+### Name mapping
+
+The Conary name is the rpm name unchanged, or the line is rejected: first
+character an ASCII letter or digit (a leading `_` is rejected, a leading digit
+such as `389-ds-base` is fine), the rest `[A-Za-z0-9._+-]`, and no `info-`,
+`group-` or `fileset-` prefix (Conary reserves them). `libstdc++`,
+`libcom_err` and `python3-rpm` pass. No name mapping means no name collisions.
+The recipe class is `Rpm_` plus the name with every non-alphanumeric character
+escaped as `_%02x` (`libstdc++` -> `Rpm_libstdc_2b_2b`), injective and always a
+valid identifier. All values reach recipe source through `repr()`.
+
+## The bootstrap repository (commit-capsules.sh)
+
+`devenv/run bash /distro/commit-capsules.sh /distro/work` commits every recipe
+of `work/recipes` as a `:source` trove and cooks it into a standalone-server
+SQLite repository on the `/build` volume, label `localhost@bootstrap:fc45`,
+flavour `is: aarch64`. Order is manifest order; the first failure stops the
+run with `FAILED <name>, log <path>` and a non-zero exit. The server binds
+`127.0.0.1` only and is stopped on exit, INT and TERM.
+
+### Layout (everything under `BOOT`, default `/build/bootstrap`)
+
+| path | content |
+| --- | --- |
+| `repo/sqldb`, `repo/contents` | the repository (SQLite and content store) |
+| `serverrc`, `conaryrc` (mode 600) | generated config; `home/.conaryrc` links to `conaryrc` |
+| `etc/{arch,use,components,site}` | copies of `/src/config/...` without the Makefile |
+| `etc/password`, `etc/user-added` | the repository user's generated password, and its marker |
+| `logs/<name>.log` | output of the last attempt for each capsule; `logs/timings.tsv`, `logs/server.log` |
+| `checkouts/<name>` | scratch checkout, recreated per attempt and removed on success |
+| `rq.txt`, `plan.tsv` | the batch query and the per-capsule decision of the current run |
+| `server.pid` | the running server |
+
+No Conary state (`CONARY` files) is written under `/distro/work`: a checkout is
+a copy in `checkouts/` (a hard link cannot cross filesystems), so
+**resetting the repository is `devenv/run rm -rf /build/bootstrap`**.
+
+### Config
+
+`lib/repo.sh` also has a hosted mode (`REPO_MODE=hosted`, `REPO_URL`,
+`REPO_CA`, `REPO_PWFILE`; see "Hosted repository mode"). It renders `conaryrc` and `serverrc` from `BOOT`, `REPO_PORT`
+(default `17710`), `REPO_LABEL`, `REPO_ARCH`, `SRC` (`/src`) and `POLICY`
+(`$CONARY_POLICY_PATH` or `/policy`). `conaryrc` holds: `root`
+`$BOOT/buildroot`, `buildLabel`/`installLabelPath` the label, `buildFlavor is:
+aarch64`, `policyDirs`, `enforceManagedPolicy False`, `defaultMacros
+/src/config/macros`, `archDirs`/`useDirs`/`componentDirs`/`siteConfigPath` the
+copies above, `name`/`contact`, `user` and `repositoryMap
+localhost http://127.0.0.1:$REPO_PORT/conary/`, and `tmpDir`/`buildPath`/
+`lookaside` on `/build`. `cvc cook` is always run with `--unknown-flags`
+(the arch-only `buildFlavor` leaves flags unset). The port is fixed so that
+`repositoryMap` is stable across tasks; a busy port makes `repo_start` fail
+with a message, set `REPO_PORT` to change it. A server left by a crashed run
+is recognised through `server.pid` and replaced; anything else on the port is
+an error.
+
+### Reuse by the later stages
+
+    . /distro/lib/repo.sh     # no side effects, no set -e, no traps
+    repo_init                 # idempotent: layout, config, user
+    trap repo_stop EXIT       # also INT and TERM
+    repo_start                # refuses a busy port, waits until it answers
+    repo_cvc cook ...         # cvc with the generated config
+    repo_conary update ...    # conary with the generated config
+
+### Resume
+
+One `conary rq --labels` batch up front, then `capsule_state.py plan` decides
+per capsule, comparing the manifest's mapped Conary version with the troves:
+
+| state on the label | action |
+| --- | --- |
+| binary `name=version` exists | skip |
+| `name:source` at that version, no such binary | cook only (killed between commit and cook; `newpkg` would refuse an existing source) |
+| `name:source` at another version | check out, replace the files, commit, cook (manifest version bump) |
+| neither | `newpkg`, `add`, `commit`, cook |
+
+The commit is atomic on the server, so killing the script at any point leaves
+one of these four states. A second run with everything present only does the
+batch query and the check below.
+
+Resume keys on `name=version` only. A recipe that changes at the same version
+(for example a new policy exception from capsules.py) is skipped and never
+recommitted; reset the repository (`rm -rf /build/bootstrap`) after such a
+change.
+
+### The check
+
+After the loop `capsule_state.py verify` parses `conary rq --labels` again
+and requires the capsule names (`:source` and components ignored) to equal the
+manifest's names, once each at the manifest's version; it prints
+`capsule troves on <label>: N, manifest lines: N`. Otherwise the script fails.
+
+## Dependency proof (dep-proof.sh)
+
+`devenv/run --root bash /distro/dep-proof.sh /distro/work` picks (depproof.py)
+a noarch capsule A whose rpm requires exactly one other package B of the set,
+neither with scriptlets (an empty root has no `/bin/sh`), and runs, against an
+empty scratch root `$BOOT/depproof-root`: `conary update A` (must fail naming
+the requirement), then `update A --resolve` and `update A B` (reported, not
+asserted). Output goes to `logs/dep-proof.log`.
+
+Captured run (A = `fedora-release`, B = `fedora-release-common`), step 1:
+
+    conary update fedora-release --root /build/bootstrap/depproof-root
+    8 additional troves are needed:
+        fedora-release-common:rpm=45-1-1 is required by:
+           fedora-release:rpm=45-1-1
+        ... (fedora-repos, fedora-gpg-keys, filesystem, setup, ... transitively)
+    exit status 1
+
+Step 2 (`--resolve`) and step 3 (`update A B`) resolve the closure; the rpm
+install then stops with `package ... does not verify: Header OpenPGP V4
+RSA/SHA256 signature, key ID 655a4b02f577861e: NOKEY` (rpm checks the
+Fedora signature during `ts.run`, no key is imported in the empty root);
+the install stage below handles this. Conary's own failure report then ends in `Error in
+sys.excepthook ... TypeError: a bytes-like object is required, not 'str'`
+(`util.excepthook` -> `formatTrace` -> `BoundedStringIO`), which hides the
+traceback.
+
+## Conary as a source-built trove (commit-conary.sh, check-conary.sh)
+
+    devenv/run bash /distro/commit-conary.sh /distro/work
+    devenv/run bash /distro/check-conary.sh
+
+`commit-conary.sh` cooks conary itself, from the committed `HEAD` of the
+conary checkout (`/src`), onto the label next to the capsules.
+
+- **Version**: `<Makefile VERSION>_git<12 hex digits of HEAD>`, for example
+  `2.5.9_gite610af0b3d4e` (`conary_state.py version`, validated with the
+  capsules' Conary version rules). The same commit always gives the same
+  version, every new commit a new one. A dirty `/src` prints a warning:
+  uncommitted changes are not in the archive, so commit a conary fix before
+  running the stage.
+- **Tarball**: `work/conary/conary-<version>.tar.gz`, from `git archive
+  --prefix=conary-<version>/ HEAD | gzip -n` (byte-identical for a commit).
+  `work/conary/conary.recipe` is `recipes/conary/conary.recipe` with
+  `@VERSION@` and `@CHANGESET@` filled in; the tracked recipe holds no hash.
+  Both are committed as `conary:source` (copies, as for the capsules) and
+  cooked; log `$BOOT/logs/conary.log`.
+- **Resume**: the same plan as the capsules (`conary_state.py plan`, which
+  reuses `capsule_state`). The binary exists: prints `skip`, exits 0. Another
+  commit: `resync` (check out, replace the files, commit, cook). Resume keys
+  on the version only: a changed recipe at the same commit is skipped, so
+  commit a Conary change or reset the repository.
+- **Capsule check**: `capsule_state.py verify` accepts the non-capsule troves
+  of `capsule_state.NON_CAPSULE` (conary and group-bootstrap) and does not
+  count them, so a rerun of `commit-capsules.sh` still ends with 220
+  capsules.
+
+### The recipe
+
+`CPackageRecipe`, `clearBuildReqs()`: the capsule set is runtime rpms only
+(no gcc, make, python3-devel, openssl-devel, zlib-devel), so the build uses
+the container's toolchain and python3 (Fedora 45, the same python3 and
+libraries as the capsules, hence the same sonames; the cook warns with
+`EnforceSonameBuildRequirements`, no error). Build and install:
+`make PYTHON=/usr/bin/python3 CHANGESET=<hash> NO_KID=1 lib=%(lib)s`
+(`CHANGESET` explicit because a tarball has no `.git`; `NO_KID` because
+`kidc` is not available; `lib=%(lib)s` is `lib64` on aarch64). The Makefile
+installs the whole package, `.py` and `.so`, into one directory,
+`/usr/lib64/python3.15/site-packages/conary` (Fedora's sitearch, which is where
+the python3 capsules put theirs; `check-conary.sh` asserts that
+`python3-libs:rpm` owns that directory). Also installed: `/usr/bin/conary`,
+`cvc`, `conary-debug`, `ccs2tar`, `dbsh` (not `rpm2cpio`: the recipe removes it, the rpm capsule owns `/usr/bin/rpm2cpio`), `/etc/conary` (config,
+macros, arch/use/components/site, keyrings as initial contents),
+`/usr/libexec/conary/perlreqs.pl`, `/usr/lib64/conary/filename_wrapper.so`,
+`/usr/share/conary`, man pages, docs. Components `:python :runtime :config
+:data :lib :doc :supdoc`.
+
+### Dependencies
+
+The capsules provide `file:`, `soname:` and `python:` dependencies for their
+own files (conary's capsule policy computes them), so the automatic
+requirements of the cooked trove resolve against the capsules with no manual
+trove requirements: `glibc`, `openssl-libs`, `zlib-ng-compat`,
+`elfutils-libelf`, `bash`, `python3`, `python3-libs`, `python3-rpm`,
+`python3-pycryptodomex`. `abi:` and `rpmlib:` are ignored by the client
+(`conarycfg.ignoreDependencies`) and not checked. Three automatic
+requirements have no provider and are dropped in the recipe
+(`conary_state.DROPPED`, with the reason; the check lists each with its
+provider or `none`): `file: /usr/bin/perl` (`perlreqs.pl`, used only when
+cooking perl packages), `python: psycopg2` and `python: webob` (the optional
+repository server). `check-conary.sh` resolves every remaining requirement
+(`resolve_deps.py`: one `resolveDependencies` query, the one behind
+`conary rq --what-provides`) and prints `requirement -> provider`; any
+`UNRESOLVED` line fails it.
+
+`lib/repo.sh` needed two fixes for this stage: it did not copy
+`config/components/{base,invariant}` (so every file landed in `:runtime`), and
+`repo_cvc` now puts `/usr/bin` before `/usr/sbin` in `PATH` (the container
+lists `/usr/sbin` first, it is a symlink to `bin`, and the python dependency
+policy takes the interpreter path from `PATH`, which gave an unprovided
+`file: /usr/sbin/python3`).
+
+### Smoke
+
+`check-conary.sh` ends by making a changeset of the trove, unpacking it with
+`ccs2tar` into `$BOOT/smoke`, and running, from a directory without a conary
+package, with an empty environment except
+`PYTHONPATH=$BOOT/smoke/usr/lib64/python3.15/site-packages`:
+`python3 $BOOT/smoke/usr/bin/conary --version`, and the `__file__` of
+`conary` and `conary.lib.ext.streams`, which must be under the scratch tree.
+
+## The group (commit-group.sh, group_state.py)
+
+    devenv/run bash /distro/commit-group.sh /distro/work
+
+Generates, commits and cooks `group-bootstrap` on the label: one `r.add` per
+manifest line (220) plus `conary`.
+
+- **Generated, not tracked.** The recipe is written to
+  `work/group-bootstrap/group-bootstrap.recipe` (`group_state.py render`, a
+  deterministic function of `work/manifest.tsv`, conary's version and the
+  label). The manifest it comes from is untracked, generated
+  artefacts go in the ignored `work/`, and `lib/repo.sh` never writes tracked files under `/distro`, so
+  the file is generated into `work/` like the capsule recipes. The generator
+  and its tests are the tracked part.
+- **Members, pinned.** `r.add('NAME', 'LABEL/UPSTREAM-VERSION')`: the version
+  the capsule has on the label (the manifest version mapped by
+  `capsules.conary_version`), not the full version, so a resync (source count
+  bumped) still matches. `conary` is pinned to the conary on the label; the
+  stage reads it from the label (`group_state.py conary`) and fails with "run
+  commit-conary.sh first" if there is none. It is not derived from the
+  checkout's `HEAD`, which can be ahead of the cooked conary (prds-only
+  commits); the stage warns when they differ. Several conaries on the label:
+  the `HEAD` one if it is cooked, otherwise an error.
+- **Version.** `fc45_<12 hex>`: SHA-256 of the recipe text with a placeholder
+  version, so members, settings, exceptions and the generator output are all
+  covered, and the digest is over sorted members (Python 3 hash order is
+  random). Same content: same version, the stage prints `skip` (and still
+  verifies the members). Any change: `resync` (check out, replace the recipe,
+  commit, cook). A fresh repository does `newpkg`, commit, cook. A stop
+  between commit and cook resumes with the cook (`plan`: skip, cook, resync,
+  full, as for the capsules).
+- **Settings, and why.** `GroupRecipe` is an image group, so its `autoResolve`
+  defaults to on, and an autoResolve group runs `resolveGroupDependencies`
+  (quietly adding providers from the label) and skips the closure check. The
+  recipe therefore sets the class attributes `autoResolve = False`,
+  `depCheck = True`, `checkPathConflicts = True`,
+  `checkOnlyByDefaultDeps = True` (every member is byDefault) and
+  `clearBuildReqs()` (the default build requirements bash, coreutils, python
+  ... are not in the repository). The cook log must say `Checking for
+  dependency closure...`, never `Resolving dependencies...` (a test asserts
+  it). The check ignores the `abi` and `rpmlib` classes only, like the
+  client. `checkPathConflicts` is never switched off; a path exception would
+  be `PATH_CONFLICT_EXCEPTIONS` in `group_state.py` (path regexp -> reason,
+  rendered as `r.PathConflicts(exceptions=...)` with the reason as a
+  comment); there is none. The later `conary update` checks conflicts itself,
+  so an exception here would not weaken that check, but there should be none.
+- **Verify.** After the cook,
+  `conary rq group-bootstrap=localhost@bootstrap:fc45 --troves` lists the
+  group and its members (`name=version-source-build`, two-space indent, no
+  components); `group_state.py verify` requires exactly the manifest names
+  plus conary at the pinned versions and prints
+  `group-bootstrap members: 221 (220 capsules + conary)`. Warnings in the
+  cook log are counted per class (`capsule_state.py warnings`).
+- **NON_CAPSULE.** `capsule_state.NON_CAPSULE` is `{conary, group-bootstrap}`:
+  `commit-capsules.sh`'s verify does not count or report them.
+- Log: `$BOOT/logs/group.log`. Tests: `tests/test_group_state.py` (generator,
+  AST shape, digest, plan, verify) and `tests/test_commit_group.py` (slow:
+  tiny capsules, cook, skip, resync, an unresolved dependency fails the cook).
+
+### Result on the first 220 capsules
+
+The cook stops at the dependency check: `Group group-bootstrap has unresolved
+dependencies` for 12 troves, 26 requirements (14 `rpm:`, 7 `python:`, 4
+`soname:`, 1 `file:`). The stage exits 1 and commits no group binary. A one-off diagnostic cook of the same recipe with
+`depCheck = False`, to a local changeset only (nothing committed), reaches the
+path-conflict check and finds one conflicting set: `/usr/bin/rpm2cpio`, in
+`conary:runtime` and `rpm:rpm`.
+
+## Installing the group into a root (install-root.sh, root_checks.py)
+
+```
+devenv/run --root bash /distro/install-root.sh /distro/work          # empty or new /build/root
+devenv/run --root bash /distro/install-root.sh /distro/work --force  # recreate it first
+```
+
+Needs the repository from `commit-capsules.sh`, `commit-conary.sh` and
+`commit-group.sh`, and root (file ownership, `chroot` for the scriptlets, device
+nodes). It runs `conary update group-bootstrap=localhost@bootstrap:fc45 --root
+/build/root` with dependency checking on: no `--no-deps`, no `--resolve` (the
+group is closed, and a request for `--resolve` would be a bug). One run
+installs the group and its 221 members (222 troves); rpm's scriptlets run in the chroot.
+
+**Guard.** `lib/root_guard.sh` (`root_prepare`) decides what may be removed.
+`ROOT` (default `/build/root`; the `ROOT` variable is for the tests only) must
+be an absolute, normalised path with at least two components, must not be a
+symlink or reach its location through one, and must be absent, empty or (with
+`--force`) is removed with `rm -rf -- "$ROOT"` and recreated. Nothing else is
+ever removed. To reset by hand: `devenv/run --root bash /distro/install-root.sh
+/distro/work --force`, or `rm -rf /build/root` from a `--root` shell.
+
+**Checks** (`root_checks.py`; all five run and print, the exit status is 1 if
+any failed; logs in `$BOOT/logs/install-root*.log`, the raw `conary verify`
+output in `ir-verify.txt`/`ir-verify.err`):
+
+1. `conary query --root` lists manifest lines + 2 troves (220 capsules, conary,
+   group-bootstrap = 222).
+2. `rpm --root -qa` NEVRAs (`%{EPOCHNUM}`, 0 for no epoch, like the manifest)
+   equal the manifest's exactly; missing and extra ones are listed.
+3. `conary verify --all --root`: every difference is explained or the stage
+   fails (below).
+4. `/etc/passwd` and `/etc/group` (parsed, not grepped) hold root, sshd, at
+   least one `systemd-*` user, and the groups of the same names.
+5. `chroot /build/root conary --version` prints 2.5.9... (the conary of the
+   group, run with the root's `/usr/bin/python3`) and `chroot ... conary query`
+   lists 222 troves.
+
+**Accepted verify differences.** `conary verify` reports the files that rpm
+owns but did not install, and files the scriptlets rewrote.
+
+- *rpm %ghost files* (about 25,260 of the 25,267 differences: the 23,000
+  man-page and locale directories of `filesystem`, the kernel's `/boot` files
+  and dtbs, `/etc/machine-id`, `ld.so.cache`, the ca-certificates output, the
+  alternatives symlinks, `rpmdb.sqlite`, `modules.*`, ...). The set of ghost
+  paths is read from the installed rpmdb (`FILEFLAGS` `g`), so no glob is
+  involved: a path is accepted only if rpm lists it as `%ghost`, whether it is
+  missing (`Del`) or changed (`Mod`).
+- `/etc/passwd`, `/etc/group`, `/etc/shadow`, `/etc/gshadow` (`Mod`): setup's
+  config files, extended by the sysusers/useradd scriptlets.
+- `/usr/lib64/gconv/gconv-modules.cache` (`Mod`): shipped empty by glibc, which
+  regenerates it with `iconvconfig`.
+- `/var/lib/dhcpcd` (`Mod`): verify reads the owner group of a file with the
+  host's group database (`files.FileFromFilesystem` is not given the root), so
+  the root's group `dhcpcd` (gid 995) shows as `+995`. The directory is right.
+
+The table is `root_checks.ACCEPTED`; each entry has a reason and was added only
+after the difference was seen. A new difference fails check 3.
+
+**Notes.** rpm 6 verifies package signatures against the keyring of the target
+root, which is empty; `rpmcapsule.doApply` takes the keys from the host's rpmdb
+(the verification level is unchanged), so a host without the Fedora keys cannot
+install these capsules. The host's `%_install_langs` and `%_excludedocs` are
+overridden during the transaction: the Fedora container image sets
+`%_install_langs en_US`, which dropped about 29,000 man and locale files that
+the trove records.
+
+Result: install 16 s, root 664 MB (`du -sxh /build/root`).
+Tests: `tests/test_root_checks.py`, `tests/test_install_root_sh.py`.
+
+## The disk image (make-image.sh, image_plan.py)
+
+`make-image.sh` turns the installed root into a raw
+GPT disk image that boots with systemd-boot on aarch64 UEFI. It needs root and
+uses no loop devices and no mounts:
+
+    devenv/run --root bash /distro/make-image.sh [ROOT [IMAGE [SIZE]]] </dev/null
+
+Defaults: `ROOT=/build/root`, `IMAGE=/build/image.raw`, `SIZE=6G` (`<n>M` or
+`<n>G`; it must hold 513 MiB + the root + 25% + 256 MiB). The image is copied
+to `work/image.raw` (and the identifiers to `work/image.env`, which
+`boot-vm.sh` reads) owned by the owner of `/build`, so uid 501 can replace it. The script
+is rerunnable: `/build/image-work` is reset each time (`lib/root_guard.sh`,
+nothing else is removed) and staging is deleted on exit (`KEEP_STAGING=1` keeps
+it). Build on `/build` only, never on the case-insensitive `/src` or `/distro`.
+
+**ROOT is never modified.** The
+root is copied (`cp -a`: hardlinks, xattrs, owners, file capabilities) to
+`/build/image-work/staging` and the image-specific files are written there, so
+`/build/root` stays the verified product of `conary update`. Proof
+printed by check 9: a manifest of every path with size, mode, owner, type and
+link target (no atime or mtime) taken before and after is identical, and the
+file capabilities are the same in ROOT and staging.
+
+**Layout** (`sfdisk`, GPT, all offsets MiB aligned; `sfdisk --dump` is printed):
+
+| partition | start | size | type GUID | content |
+|---|---|---|---|---|
+| 1 | 1 MiB | 512 MiB | `C12A7328-F81F-11D2-BA4B-00A0C93EC93B` (ESP) | vfat (FAT32), mounted at `/boot` |
+| 2 | 513 MiB | rest, to the last whole MiB | `B921B045-1DF0-41C3-AF44-4C6F280D3FAE` (Linux root, aarch64) | ext4, `/` |
+
+The UUIDs (ext4 UUID, vfat volume id, both PARTUUIDs) are generated up front
+and passed to `mkfs.ext4 -U`, `mkfs.vfat -i` and `sfdisk`; they are in
+`image.env`. The partition geometry is read back from `sfdisk --json` and never
+computed by hand. The ext4 filesystem is built into a separate `root.img`
+(`mkfs.ext4 -d staging`), the ESP into `esp.img` (`mkfs.vfat`, `mmd`, `mcopy`),
+and both are `dd`ed into the image at the partition offsets
+(`conv=notrunc,sparse`).
+
+**ESP**: `/EFI/BOOT/BOOTAA64.EFI` (the root's `systemd-bootaa64.efi`),
+`/vmlinuz` (the kernel's EFI zboot image from `/lib/modules/<kver>/vmlinuz`;
+the rpm's `/boot` files are `%ghost` and `/boot` is empty), `/initramfs.img`,
+`/loader/loader.conf` (`default conary-bootstrap.conf`, `timeout 0`) and
+`/loader/entries/conary-bootstrap.conf`:
+`options root=PARTUUID=<partition 2> rootfstype=ext4 rw console=hvc0 console=ttyAMA0 selinux=0 systemd.firstboot=off`
+(`hvc0` first, see "Booting the image").
+`systemd.firstboot=off` is needed: systemd-firstboot would prompt for locale,
+timezone and root password on the serial console on the first boot (empty
+machine-id, root `!unprovisioned`) and wait for input. The kernel version is
+the one directory of `/lib/modules` that holds `vmlinuz`; none or several is an
+error.
+
+**Staging changes**: real `/dev/null`, `zero`, `urandom` nodes (see the finding
+below); empty `/etc/machine-id` (the id baked at install time must not be shared
+by every VM; systemd makes one at boot); `/etc/fstab` (`UUID=<ext4> / ext4
+defaults 0 1`, `UUID=XXXX-XXXX /boot vfat umask=0077,nofail 0 0`: passno 0
+because `fsck.vfat` is not in the image, `nofail` so a damaged ESP cannot stop
+the boot); `/etc/cloud/cloud.cfg.d/90-datasource.cfg` with
+`datasource_list: [ NoCloud, None ]`.
+
+**Initramfs**: built by the root's own dracut (111-5.fc45) in a chroot of
+staging: `dracut --no-hostonly --kver <kver> --add-drivers "virtio_net vfat" -f`
+(44 MiB). `/proc` and `/sys` cannot be mounted in the container, so dracut
+prints "/proc/ is not mounted" and only the systemd-modules-load module loses
+its `modules-load.d` scan (process substitution needs `/proc/self/fd`); nothing
+is needed from it to boot. The container's dracut with `--sysroot` was tried
+and fails (its zstd binary does not match its library: "incorrect library
+version"), so `lsinitrd` is also run inside the chroot. `virtio_blk`,
+`virtio_pci` and `ext4` are built into the kernel (`modules.builtin`, checked);
+`virtio_net` and `vfat`/`fat` are in the initramfs as `.ko.xz`. `isofs` (for a
+cidata ISO) is in the root's kernel-modules-core. dracut's output and tmp
+files are moved out of staging before `mkfs.ext4`.
+
+**Checks** (all printed, exit 1 if any fails; `/build/image-work/checks.log`):
+1. `sfdisk --dump` and `image_plan.py check-table`: label gpt, both type GUIDs,
+   both PARTUUIDs, 512 MiB ESP, root to the end;
+2. `fsck.ext4 -fn` on the root filesystem;
+3. ext4 UUID and vfat volume id as generated; `mdir` of the ESP holds all five files;
+4. the loader entry read back with `mtype`: `root=PARTUUID` equals partition 2
+   of the image, `console=hvc0` before `console=ttyAMA0`, `selinux=0`;
+5. fstab, `90-datasource.cfg`, `/etc/machine-id` and `/dev/null` read from the
+   built `root.img` with `debugfs` (not from staging);
+6. `lsinitrd` summary and the built-in drivers;
+7. no credentials: no `ssh_host_*` in `/etc/ssh` of the built filesystem, no
+   `authorized_keys`, `id_*`, `/root/.ssh`, `/var/lib/cloud/instance*`, no
+   `PRIVATE KEY` in `/etc`, `/root`, `/home`, root's shadow field starts with `!` or `*`;
+8. the two partitions inside `image.raw` are byte-identical to `esp.img` and
+   `root.img` (`cmp`), and `fsck.ext4 -fn image.raw?offset=` is clean;
+9. ROOT unchanged (above);
+10. the selftest unit, its script, `99-dhcp.network` and `91-network.cfg`
+   read back from `root.img` equal what `image_plan.py` renders, the script is
+   0755, the wants link points at the unit, the Description does not contain
+   the result prefix, the script holds the prefix once, and
+   `systemd-networkd.service` is enabled.
+
+**Access and security decisions.** No root password: root stays locked
+(`root:!unprovisioned:`); no autologin; no ssh host keys baked in (sshd's
+keygen units create them at first boot, seen in the exploratory boot); no
+authorized keys or users from the build host. Lima gets its user and key from
+cloud-init NoCloud (cidata disk). For QEMU debugging the only opt-in is
+`DEBUG_SHELL=1`, which adds `systemd.debug_shell=ttyAMA0` to the loader entry
+(a root shell on the serial console, no authentication): never for an image
+that is shipped or shared. The serial getty's login prompt is still there but
+no account can log in without cloud-init or the debug shell.
+
+**Finding about the install root.** `/build/root/dev/null` is a 16-byte
+regular file, not a device (conary laid down the rpm payload entry). Inside a
+chroot, `>/dev/null` then truncates a plain file. The image's staging tree gets
+real nodes; `/build/root` itself is left alone. Someone should decide whether
+Conary's capsule install should create the node.
+
+**Result** (6 GiB image): about 14 s wall time; image 6.0 GiB apparent,
+714 MiB allocated on `/build`, 820 MiB in the container's view of
+`work/image.raw` (the copy across the macOS bind mount is `cp --sparse=always`;
+on the host `du` reports 4.5 GiB allocated, the mount does not keep it sparse).
+Exploratory boot (qemu 11 `-M virt -accel hvf -cpu host`, edk2 code fd,
+`-snapshot`): firmware, systemd-boot, kernel, initramfs, root, `/boot` mount
+and the serial login prompt were reached in about 6 s; `systemd-logind` failed
+to start repeatedly and cloud-init warned that it could not restart networkd or
+set the hostname (both fixed, see "Booting the image").
+Tests: `tests/test_image_plan.py` (pure parts), `tests/test_make_image_sh.py`
+(argument and guard checks).
+
+## Booting the image (boot-vm.sh, boot_check.py)
+
+Both runners run on the macOS host (bash 3.2 compatible,
+`#!/usr/bin/env bash`; python3 stdlib for `boot_check.py`), not in the container.
+Each boots an APFS clone (`cp -c`, instant) of the image, never the image, and
+removes the clone on every exit path.
+
+    ./boot-vm.sh qemu work/image.raw     # QEMU/HVF, powers itself off
+    ./boot-vm.sh lima work/image.raw     # Lima vz instance, stays up, then is deleted
+
+The expected trove count is N+2: the lines of `work/manifest.tsv` (N RPM
+capsules) plus the `conary` trove and `group-bootstrap`. It is never hard-coded
+(`EXPECTED=<n>` overrides it for demonstrations only). Exit codes: 0 ok; 1 FAIL
+line, count mismatch, duplicate line, qemu exited without a line, no poweroff,
+`limactl start` failed; 2 usage; 124 timeout (`TIMEOUT`, default 300 s).
+Other variables: `WORK`, `POLL`, `SHUTDOWN_WAIT`, `KILL_GRACE`, `QEMU`,
+`EDK2_CODE`, `EDK2_VARS`, `LIMACTL`, `LIMA_HOME`, `LIMA_MODE` (`full` default, or
+`plain`).
+
+**The selftest.** `make-image.sh` writes, into staging only (not an RPM, and
+`/build/root` stays unchanged), `/usr/lib/systemd/system/bootstrap-selftest.service`
+(oneshot, `RemainAfterExit=yes`, `After=multi-user.target cloud-final.service`,
+`WantedBy=multi-user.target` through a wants link in `/etc/systemd/system`),
+and `/usr/libexec/bootstrap-selftest`. The script prints to `/dev/console` and
+to stdout (the journal; the unit has `StandardOutput=journal`, so nothing
+reaches the console twice) two lines:
+
+    bootstrap-selftest: failed units: none          (or a,b from systemctl --failed)
+    BOOTSTRAP-SELFTEST OK troves=<count>            (count of non-empty `conary query` lines)
+    BOOTSTRAP-SELFTEST FAIL <reason>                (conary query failed, or listed nothing)
+
+The unit's Description ("Boot check of the conary bootstrap image") does not
+contain the prefix, because systemd echoes Descriptions on the console in its
+"Starting ..." and "Finished ..." lines. The unit never calls
+`systemctl is-system-running --wait` and has no `Before=`/`Requires=`: it is
+part of the boot transaction and would deadlock itself.
+
+**Console.** The loader entry is `console=hvc0 console=ttyAMA0`. `/dev/console`
+is the last console that registers: ttyAMA0 under QEMU `virt` (no hvc0 there),
+hvc0 under Lima's vz (no PL011 there), and Lima's `serialv.log` is the hvc0
+stream. With `console=ttyAMA0` alone the line would never reach Lima's log.
+
+**Poweroff discriminator.** The unit has `ImportCredential=bootstrap.selftest.*`.
+The QEMU runner passes `-smbios type=11,value=io.systemd.credential:bootstrap.selftest.poweroff=1`;
+systemd imports SMBIOS type 11 strings as system credentials (the console shows
+"Received regular credentials: bootstrap.selftest.poweroff"). After printing the
+line the script runs `systemctl poweroff --no-block` if
+`$CREDENTIALS_DIRECTORY/bootstrap.selftest.poweroff` or
+`/run/credentials/@system/bootstrap.selftest.poweroff` exists. vz offers no
+SMBIOS OEM strings, so Lima never powers off. Only the presence is tested; the
+value is never read, so the credential can trigger a poweroff and nothing
+else. A later QEMU run that attaches a cidata seed still powers off, unlike
+a "no cidata device" rule.
+
+**qemu runner.** `qemu-system-aarch64 -M virt -accel hvf -cpu host -m 2G`, edk2
+code (read only) and a per-run copy of `edk2-arm-vars.fd` as pflash, the clone as
+a virtio disk, `-nic user,model=virtio-net-pci` always (no stalls waiting for a
+link), `-display none -monitor none -serial file:work/boot-qemu.log`, started in
+the background with stdin from `/dev/null` (macOS has no `timeout`; a
+`-serial stdio` job can stop on SIGTTIN). The script polls the log once a
+second with `boot_check.py check` (CR stripped, only a whole line
+`BOOTSTRAP-SELFTEST (OK troves=<n>|FAIL <reason>)` counts, exactly one),
+then waits up to 60 s for qemu to exit by itself, which is the proof of the
+poweroff, and checks the log once more for a late duplicate. A trap stops qemu
+(TERM, then KILL after 5 s) and removes the clone and the vars copy.
+
+**lima runner.** It renders `work/lima-<instance>.yaml` (`boot_check.py lima-yaml`:
+vmType vz, aarch64, the clone as the only image, 2 CPUs, 2 GiB, 10 GiB disk,
+`mounts: []`, containerd off, `plain: false`), runs
+`limactl start --name=<instance> --tty=false --timeout=10m`, waits for the
+selftest line in `~/.lima/<instance>/serial*.log` (copied to
+`work/boot-lima.log`), then `limactl shell <instance> sudo conary query | wc -l`
+must equal N+2 and the guest must still be reachable (it stays up). The
+`systemctl --failed` and `cloud-init status --long` output goes to
+`work/boot-lima-shell.log`, `limactl list` before and after to
+`work/boot-lima-list-before.txt` and `-after.txt`. The instance name is
+`conary-proof-<pid>-<epoch>`, fixed before the trap is installed; the trap runs
+`limactl stop -f` and `limactl delete -f` with exactly that name, never a
+pattern, never `prune`, nothing under `~/.lima` is written by the script (Lima
+itself manages its instance directory). Other Lima
+instances are never touched.
+`LIMA_MODE=plain` runs Lima's plain mode (no guest agent) for comparison.
+
+What Lima needs from the image, found by booting it and reading existing
+instances' `cidata.iso` (read only): cloud-init NoCloud reading the
+cidata disk (`isofs`, in `kernel-modules-core`), sshd, `useradd` (shadow-utils),
+sudo, iproute for the boot scripts and the NIC rename to `eth0`, `pam_systemd`
+for the user session (`systemd-pam`), and vsock for the guest agent
+(autoloaded; the agent reported running). `growpart` and `systemd-resolved` are
+not in the set: cloud-init warns ("Running interface command systemctl restart
+systemd-networkd systemd-resolved failed") and the 6 GiB partition table is not
+grown (the kernel logs "GPT: Alternate GPT header not at the end of the disk"
+when Lima resizes the disk to 10 GiB). None of it affects the proof.
+
+**Fixes found by the first boot** (`systemd-logind` was failing):
+`systemd-logind: Failed to connect to system bus: No such file or directory`
+(journal forwarded to the console with `systemd.journald.forward_to_console=1`).
+The cause was a missing D-Bus: systemd only Recommends it and the closure
+drops weak dependencies. The /dev/null regular file in the root payload was
+not involved. Roots added to `roots.txt`:
+
+- `dbus-broker`: the system bus (logind, hostnamed, pam_systemd); pulls `dbus-common`.
+- `systemd-pam`: `pam_systemd.so`; without it Lima's `user@501.service` failed
+  ("$XDG_RUNTIME_DIR is not set") and `systemctl --failed` was not empty.
+
+The set is now 223 RPMs (220 at first), so 225 troves. The
+fresh fetch re-resolved some superseded NEVRAs: `audit-libs` 4.2.1-2 to 4.2.2-2,
+`python3-audit` the same, `curl` and `libcurl` 8.21.0-9 to -10, `libcap-ng`
+0.9.6-1 to 1.0-1 (plus the new `dbus-broker-37-9.fc45`, `dbus-common-1.16.4-2`
+epoch 1, `systemd-pam-262.2-1`). The whole pipeline was rerun: `fetch-rpms.sh`,
+`make-capsules.py`, `rm -rf /build/bootstrap`, `commit-capsules.sh`,
+`commit-conary.sh`, `check-conary.sh`, `commit-group.sh`, `install-root.sh
+--force`, `make-image.sh`; `install-root.sh` reports 225 troves and all checks
+pass. Image changes (staging only): `systemctl enable systemd-networkd.service`
+(Fedora's 90-default.preset disables it, so it was off), `/etc/systemd/network/99-dhcp.network`
+(`Type=ether`, `DHCP=yes`; any Ethernet link, because Lima renames its NIC to
+`eth0`), `/etc/cloud/cloud.cfg.d/91-network.cfg` (`renderers: [ 'networkd' ]`).
+Hostname: with the datasource present cloud-init sets it through
+systemd-hostnamed, which works now that D-Bus is there.
+
+**Results** (Apple silicon host, HVF/vz, 2 CPUs, 2 GiB):
+
+| runner | start to the OK line | outcome |
+|---|---|---|
+| qemu | 12 to 14 s (about 17 s wall including the clone and the poweroff) | `BOOTSTRAP-SELFTEST OK troves=225`, powers off 1 s later |
+| lima (full, with guest agent) | 10 s including `limactl start` (9 s wall in total) | OK line, `conary query \| wc -l` = 225, `systemctl --failed` empty |
+| lima (plain) | 8 s | the same, without the guest agent |
+
+Failed units at the OK point: none in either runner (`bootstrap-selftest: failed
+units: none` in both logs; `work/boot-lima-shell.log` for Lima). Demonstrations
+(QEMU): a copy of the image with `/var/lib/conarydb` unlinked (`debugfs -w`, in the
+container) makes the guest print `BOOTSTRAP-SELFTEST FAIL conary query listed no
+troves` and the runner exits 1 (`work/boot-qemu-fail-demo.log`); `EXPECTED=999`
+exits 1 ("guest counts 225 troves, expected 999"); `TIMEOUT=5` exits 124; qemu was
+killed each time and no process or temp file remained.
+
+Tests: `tests/test_boot_check.py` (log parsing: CRLF, duplicates, Description
+lookalikes, count mismatch, FAIL, empty log; the count comparison; the Lima
+yaml), `tests/test_boot_vm_sh.py` (both runners against a fake
+`qemu-system-aarch64` and a fake `limactl` on PATH: OK, FAIL, mismatch, timeout,
+no poweroff, a qemu that ignores TERM, SIGTERM to the script, the clone not the
+image, the exact-name stop and delete on every path), and the new
+`image_plan.py` pieces in `tests/test_image_plan.py`. Run with `shellcheck -x
+boot-vm.sh make-image.sh` on the host.
+
+
+## The one-command proof (run-proof.sh)
+
+Runs on the macOS host (bash 3.2 is enough), from this directory:
+
+    ./run-proof.sh                      # the nine stages, in order
+    ./run-proof.sh --clean              # reset the generated artefacts first
+    ./run-proof.sh --from image         # image and both boots
+    ./run-proof.sh --only group
+    ./run-proof.sh --clean --from fetch
+    ./run-proof.sh --repo hosted        # repository on the repo VM, see below
+
+The conary checkout is `CONARY_SRC` (default `../conary`, must hold
+`devenv/run`). `DEVENV` and `BOOT_VM` replace `devenv/run` and `boot-vm.sh`
+(the tests use stubs). Container stages run as `devenv/run [--root] ... </dev/null`
+from the checkout, the boot stages on the host.
+
+| # | stage | command |
+|---|-------|---------|
+| 1 | `fetch` | `devenv/run bash /distro/fetch-rpms.sh /distro/roots.txt /distro/work` |
+| 2 | `recipes` | `devenv/run python3 /distro/make-capsules.py /distro/work` |
+| 3 | `repo` | `devenv/run bash /distro/commit-capsules.sh /distro/work` |
+| 4 | `conary` | `devenv/run bash /distro/commit-conary.sh /distro/work`, then `check-conary.sh` |
+| 5 | `group` | `devenv/run bash /distro/commit-group.sh /distro/work` |
+| 6 | `root` | `devenv/run --root bash /distro/install-root.sh /distro/work --force` |
+| 7 | `image` | `devenv/run --root bash /distro/make-image.sh` |
+| 8 | `boot-qemu` | `./boot-vm.sh qemu work/image.raw` |
+| 9 | `boot-lima` | `./boot-vm.sh lima work/image.raw` |
+
+Output: `PASS <stage> (<s>s)` per stage; the first failure prints
+`FAIL <stage> (rc=N)`, the last 40 log lines and the log path, runs nothing
+later and exits with that status. At the end a time table and the total, then
+`ALL STAGES PASSED` (exit 0). After `--from` or `--only` it prints
+`SELECTED STAGES PASSED: a..b` instead, never `ALL`. An unknown stage, a missing
+argument or `--from` with `--only` is a usage error (exit 2). Logs are
+`work/proof/logs/<n>-<stage>.log`, rewritten on each run.
+
+### Hosted repository mode
+
+`--repo hosted` (or `REPO_MODE=hosted`; the flag wins; the default is `local`,
+any other value is a usage error, exit 2) runs the `repo`, `conary`, `group` and
+`root` stages against the repository VM of `repo-vm.sh` instead of a local
+server. Local mode is unchanged.
+
+    ./repo-vm.sh up                     # once; work/repo-vm/ca.crt and admin-password appear
+    ./run-proof.sh --repo hosted
+    REPO_MODE=hosted REPO_URL=https://127.0.0.1:8443/conary/ ./run-proof.sh --only repo
+
+- `REPO_URL` (default `https://host.docker.internal:8443/conary/`) must be
+  `https://host[:port]/path`, else exit 2. The certificate covers
+  `host.docker.internal`, `localhost` and `127.0.0.1` only; another host name
+  fails TLS verification (which is never switched off).
+- When one of those four stages is in range, `work/repo-vm/ca.crt` and
+  `work/repo-vm/admin-password` must exist and be non-empty (exit 2 naming the
+  file and `repo-vm.sh up`). The host only tests that they exist.
+- devenv/run passes no environment, so those stages are run as
+  `devenv/run [--root] env REPO_MODE=hosted REPO_URL=<url> bash ...`;
+  `fetch`, `recipes` and `image` are not given it. The runner prints
+  `run-proof: repository hosted <url>` before the stages.
+- In the container `lib/repo.sh` renders `$BOOT/conaryrc` (mode 0600, on the
+  container volume, re-rendered at every stage start, removed by `--clean`) with
+  `repositoryMap localhost <url>`, `trustedCerts /distro/work/repo-vm/ca.crt`
+  and `user localhost admin <password>`; the label stays
+  `localhost@bootstrap:fc45`. The password is read from
+  `/distro/work/repo-vm/admin-password` by the shell inside the container and
+  is on no command line, in no log and in no other file. No local server is
+  started, no local user is created, `repo_stop` does nothing.
+- `repo_start` is a TLS reachability probe (CA verified, host name checked, 5 s;
+  any HTTP status, 401 included, counts as up). If it fails, the stage stops
+  before anything is committed:
+  `repo: cannot reach the hosted repository at <url> (<reason>); on the host
+  run repo-vm.sh status, or repo-vm.sh up ...`. `--from` and `--only` get the
+  same check, since every stage script calls `repo_start` first.
+- Resume works as in local mode: the stage state queries (`capsule_state.py`,
+  `conary_state.py`, `group_state.py`) read `repo_conary rq` output, which now
+  asks the hosted repository; a repeated `repo` stage commits nothing new.
+- The per-stage `PASS <stage> (<s>s)` lines and the time table are printed in
+  both modes; compare the `repo` figure with the local one.
+
+### Resume rules
+
+There are no skip markers: every stage script is idempotent or resumable, so
+running a stage again resumes or restarts it. `repo`, `conary` and `group` follow
+their plans and skip what is already committed. **Resume there is keyed on
+name=version**: after changing a recipe without changing its version, use
+`--clean`. The `conary` stage cooks `git archive HEAD` of the checkout:
+uncommitted changes are left out and the runner prints a warning. `root`
+always passes `--force`, `image` resets its work directory.
+
+`--clean` removes, under `work/` only, `rpms`, `rpms.new`, `manifest.tsv*`,
+`recipes`, `conary`, `group-bootstrap`, `image.raw*`, `image.env*`,
+`boot-*.log`, `lima-*.yaml`, `boot-lima-list-*.txt` and `proof`, and
+(`devenv/run --root`) `/build/bootstrap`, `/build/image-work` and
+`/build/image.raw`. `/build/root` is reset by stage 6. The dnf cache under
+`/build` is a cache and is kept. Other files in `work/` are never touched.
+It refuses to run unless `WORK` is this directory's `work/`.
+
+### Temp-then-rename audit
+
+A rerun must never use a half-written artefact.
+
+| stage | artefact | verdict |
+|-------|----------|---------|
+| fetch | `rpms.new`, `manifest.tsv.pending`, then renamed | ok |
+| recipes | recipes written to a temp file, `os.replace`; whole manifest validated first | ok |
+| repo | each commit is atomic on the server; the plan has four states | ok |
+| conary | tarball `.part` then `mv` (ok); `conary.recipe` was written in place, now `.part` then `mv` | fixed |
+| group | `.part` then `mv` | ok |
+| root | `/build/root` is built in place; `/build/root.ok` is removed first and written only after all 5 checks pass, `make-image.sh` refuses the default root without it | fixed |
+| image | `work/image.raw` and `image.env` are `.tmp` then `mv`; the two `mv` are not atomic together; `/build/image.raw` is rebuilt in place but only the copy in `work/` is used | ok |
+| boot | logs only | ok |
+
+## The hosted repository VM (repo-vm.sh)
+
+A Conary repository server in a Lima VM that the host and
+the devenv container can reach over verified TLS.
+
+    ./repo-vm.sh up        # create/start the Lima instance conary-repo and provision it
+    ./repo-vm.sh status    # 0 only when everything below is healthy
+    ./repo-vm.sh deploy    # ship the current conary checkout, rebuild, restart gunicorn, then status
+    ./repo-vm.sh down      # stop the VM, keep its state
+    ./repo-vm.sh destroy [--yes]   # delete the VM; asks "type conary-repo to confirm" on stdin
+
+The instance is `conary-repo` only (a constant: no override, `limactl list` is
+never iterated, no other name is ever passed to `limactl`): Fedora 45,
+aarch64, vz, 40 GiB, no host mounts, 2 CPUs, 4 GiB (`REPO_VM_CPUS`,
+`REPO_VM_MEMORY`). The generated Lima file is `work/repo-vm/conary-repo.yaml`.
+Only guest port 443 is forwarded, to `127.0.0.1:REPO_VM_PORT` (8443); the rule
+`guestPortRange [1,65535] ignore: true` after it stops Lima from also
+forwarding gunicorn (7720, plain http, no nginx rules) and PostgreSQL (5432).
+The URL is `https://127.0.0.1:8443/conary/`; a client uses repository name
+`localhost` (label `localhost@bootstrap:fc45`) and the user `admin`.
+
+What `up` provisions, in order (each step prints `<step>: done` or
+`<step>: already done`; a second `up` changes no package, file, unit or row):
+
+| step | what |
+| --- | --- |
+| instance | `limactl create` + `start` when missing, `start` when stopped |
+| packages | the devenv list: python3-{psycopg2,gunicorn,webob,pycryptodomex}, postgresql-server, nginx, openssl, and gcc/make/-devel to build |
+| user | system user `conary` (service user and PostgreSQL role) |
+| selinux | port 7720 labelled `http_port_t` and `httpd_can_network_relay` on; SELinux stays enforcing |
+| source | the checkout (`git ls-files -co --exclude-standard`: no `.git`, `tmp/`, host-built `.so`) as a tar on stdin into `/opt/conary/src`, skipped when the content hash matches the VM's |
+| build | `make` of the extensions in the VM (the cython `.c` files are checked in; cython is not needed), `conary/constants.py`, an import check as `conary` |
+| postgres, database | `postgresql-setup --initdb`; role and database `conary`; unix-socket peer auth, so there is no database password at all |
+| certs | a private CA (10 years) and a server cert (SAN `IP:127.0.0.1`, `DNS:localhost`, `DNS:host.docker.internal`), generated only when missing or expiring |
+| vhost | `/etc/conary-repos/vhosts/localhost` (the file is named after the serverName, because dispatch uses `X-Conary-Servername`), `gunicorn.conf`, `nginx-includes`; no `proxyAllowedUpstreams` (not a proxy) |
+| admin | `server.py --add-user admin --admin` as `conary`, password on stdin; no anonymous user (D-3) |
+| units | `conary-repos.service` and `/etc/sysconfig/conary-repos` from `extra/repos`, plus a drop-in setting `PYTHONPATH=/opt/conary/src` |
+| nginx | `extra/repos/nginx-site.conf` rendered with `sed`, compared by content with the installed file, `nginx -t`, reload only on change |
+| start | postgresql, conary-repos, nginx enabled and active |
+| hostca | the public CA certificate copied to `work/repo-vm/ca.crt` |
+| hostpw | the admin password copied to `work/repo-vm/admin-password` (0600), only when missing or different |
+
+`status` needs postgresql, conary-repos and nginx active (each failing unit is
+named), an authenticated `checkVersion` and trove listing as `admin` (run
+inside the VM: the host cannot import Conary, whose C extensions are Linux
+ELF, and the password is read from a root-only file there, never passed as an
+argument), and a `curl --cacert work/repo-vm/ca.crt` through the forwarded host
+port (any HTTP status proves the forward and the certificate; verification is
+never disabled). Exit 3 when unhealthy.
+
+`deploy` needs a running instance (it never creates or starts one; run `up`
+first). It reinstalls the guest script, then runs source, build, vhost, units,
+nginx and start. A changed tree (the hash covers every file, `.py` included,
+and uncommitted files too) is shipped, rebuilt and conary-repos is restarted
+once; postgresql and nginx are not restarted. If every step says `already
+done`, it prints `deploy: nothing to deploy` and restarts nothing. Otherwise
+it waits for `status` to be healthy (`TIMEOUT`).
+
+Secrets: the admin password and the CA and server keys are generated
+in the VM (`/etc/conary-repos/secret/admin-password`, root 0600, and
+`/etc/pki`). The CA key never leaves the VM. `work/repo-vm/` (mode 700, git
+ignored) holds the public `ca.crt`, the admin password in `admin-password`
+(0600; the Conary client in the devenv container needs both), the yaml and the
+logs. The password reaches the host over the stdout of a `limactl shell ...
+cat` command straight into a 0600 file: never in an argument, a shell
+variable, the log or the terminal; `--add-user` reads it from stdin in the VM.
+`tests/test_repo_vm_sh.py` greps every output, log, fake `limactl` argv and
+stdin for the generated secrets. `destroy` removes the host files with the VM.
+The guest provisioner runs through
+`limactl shell --workdir / conary-repo sudo bash /usr/local/libexec/repo-vm-guest.sh STEP`;
+the tests run the same script locally against a fake
+`limactl` and fake `dnf`/`systemctl`/`psql`/`semanage` (`ROOT=` prefix).
+
+### Reaching the VM from the devenv container
+
+On Docker Desktop for Mac, `host.docker.internal` resolves inside the
+container (192.168.65.254) and Docker relays it to the host's loopback, so the
+Lima forward on `127.0.0.1:8443` is reachable without changing it. The server
+certificate has `DNS:host.docker.internal` in its SAN, so verification and the
+name check both pass. In the container (`/distro` is this checkout):
+
+    repositoryMap localhost https://host.docker.internal:8443/conary/
+    trustedCerts  /distro/work/repo-vm/ca.crt
+    user          localhost admin <contents of /distro/work/repo-vm/admin-password>
+
+Build that conaryrc by reading the password file in the program that writes
+it (mode 0600), not with `echo` in a `bash -c` string, so the password never
+shows in a process list. The bind address stays `127.0.0.1`: the port is not
+exposed on the LAN. This relay is Docker Desktop behaviour; a Linux Docker
+host would need `--add-host=host.docker.internal:host-gateway` plus a
+non-loopback forward, which is deliberately not configured.
+
+### Packaged unit prerequisites
+
+`extra/repos/conary-repos.service` runs as user `conary`, which must exist,
+own `contents/` and `tmp/` and be a PostgreSQL role (peer authentication over
+the unix socket: there is no database password), and its `PYTHONPATH` comes
+from a drop-in. The unit is not self-sufficient on purpose. `repo-vm` creates
+what it needs: `useradd --system conary` in step `user` (and the role in step
+`database`), and
+`/etc/systemd/system/conary-repos.service.d/pythonpath.conf` with
+`PYTHONPATH=/opt/conary/src` in step `units`.
+
+Environment: `WORK`, `REPO_VM_PORT`, `REPO_VM_CPUS`, `REPO_VM_MEMORY`,
+`CONARY_SRC` (default `../conary`), `TIMEOUT` (900 s), `POLL`, `LIMACTL`, `CURL`.
+Exit: 0 ok, 1 failure, 2 usage, 3 status unhealthy, 4 destroy not confirmed.

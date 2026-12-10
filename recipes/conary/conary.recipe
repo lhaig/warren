@@ -1,4 +1,4 @@
-# Conary, built from source (task 4.6).  Not generated: tracked by hand.
+# Conary, built from source.  Not generated: tracked by hand.
 #
 # commit-conary.sh renders the placeholders below (conary_state.py render) and
 # commits the result with the git-archive tarball of the conary checkout:

@@ -4,7 +4,7 @@
 # No dnf, dnf5 or libdnf5: the image must not carry a second package manager
 # (closure.py rejects them as roots and fails if the closure pulls one in).
 
-# --- required by the PRD (US-003) ------------------------------------------
+# --- the base system ------------------------------------------
 kernel-core            # the kernel image and its core modules
 systemd                # init
 systemd-boot-unsigned  # EFI boot manager (bootctl, systemd-bootaa64.efi)
@@ -18,7 +18,7 @@ cloud-init             # Lima's NoCloud cidata disk creates the user (4.10)
 openssh-server         # sshd for limactl shell (4.10)
 sudo                   # the cloud-init user gets sudo (4.10)
 
-# --- Conary runtime needs (task 4.6 cooks Conary; derived from the checkout)
+# --- Conary runtime needs (commit-conary.sh cooks Conary; derived from the checkout)
 # Checked with ldd on the built conary/**/*.so and the imports under conary/.
 python3-rpm            # conary/local/rpmcapsule.py imports rpm (via rpmhelper) for capsule installs
 python3-pycryptodomex  # conary/lib/openpgpfile.py imports Cryptodome.Cipher/Hash
