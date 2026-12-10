@@ -7,6 +7,9 @@ branches, and updates can be rolled back.
 
 The name: "conery" is an old English word for a rabbit warren.
 
+Warren and the Python 3 port of Conary were written with Claude, Anthropic's AI
+model.
+
 ## Status
 
 Warren is a proof of concept. There is nothing to download or install yet.
