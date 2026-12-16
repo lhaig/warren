@@ -1,0 +1,158 @@
+zlib-ng-compat=2.3.3-1-0.1
+  Provides:
+    trove: zlib-ng-compat
+
+  Requires:
+     None
+
+  zlib-ng-compat:debuginfo=2.3.3-1-0.1 [NotByDefault]
+    Provides:
+      trove: zlib-ng-compat:debuginfo
+
+    Requires:
+      abi: ELF64(SysV aarch64)
+
+    -rwxr-xr-x    1 root     root       542016 2026-12-16 21:41:05 UTC /usr/lib/debug/usr/lib64/libz.so.1.3.1.zlib-ng.debug
+      Requires:
+        abi: ELF64(SysV aarch64)
+
+    -rw-r--r--    1 root     root         5822 2026-12-16 21:41:01 UTC /usr/src/debug/buildlogs/zlib-ng-compat-2.3.3-log.bz2
+    -rw-r--r--    1 root     root         8182 2026-12-16 21:41:01 UTC /usr/src/debug/buildlogs/zlib-ng-compat-2.3.3-xml.bz2
+    -rw-r--r--    1 root     root         2635 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/adler32.c
+    -rw-r--r--    1 root     root         2351 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/adler32_p.h
+    -rw-r--r--    1 root     root        14313 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/arm/adler32_neon.c
+    -rw-r--r--    1 root     root         3538 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/arm/arm_features.c
+    -rw-r--r--    1 root     root          359 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/arm/arm_features.h
+    -rw-r--r--    1 root     root         2594 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/arm/arm_functions.h
+    -rw-r--r--    1 root     root         2286 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/arm/chunkset_neon.c
+    -rw-r--r--    1 root     root         1534 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/arm/compare256_neon.c
+    -rw-r--r--    1 root     root         2353 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/arm/crc32_armv8.c
+    -rw-r--r--    1 root     root         1368 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/arm/slide_hash_neon.c
+    -rw-r--r--    1 root     root         1671 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/generic/adler32_c.c
+    -rw-r--r--    1 root     root          433 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/generic/adler32_fold_c.c
+    -rw-r--r--    1 root     root          716 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/generic/chunk_128bit_perm_idx_lut.h
+    -rw-r--r--    1 root     root         3412 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/generic/chunk_permute_table.h
+    -rw-r--r--    1 root     root         1026 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/generic/chunkset_c.c
+    -rw-r--r--    1 root     root          899 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/generic/compare256_c.c
+    -rw-r--r--    1 root     root         3148 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/generic/compare256_p.h
+    -rw-r--r--    1 root     root         6907 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/generic/crc32_braid_c.c
+    -rw-r--r--    1 root     root        50587 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/generic/crc32_chorba_c.c
+    -rw-r--r--    1 root     root         1169 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/generic/crc32_fold_c.c
+    -rw-r--r--    1 root     root         3027 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/generic/generic_functions.h
+    -rw-r--r--    1 root     root         1832 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/arch/generic/slide_hash_c.c
+    -rw-r--r--    1 root     root         5495 2026-12-16 21:41:02 UTC /usr/src/debug/zlib-ng-compat-2.3.3/build/zconf.h
+    -rw-r--r--    1 root     root        94787 2026-12-16 21:41:02 UTC /usr/src/debug/zlib-ng-compat-2.3.3/build/zlib.h
+    -rw-r--r--    1 root     root         9251 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/chunkset_tpl.h
+    -rw-r--r--    1 root     root         3369 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/compare256_rle.h
+    -rw-r--r--    1 root     root         3909 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/compress.c
+    -rw-r--r--    1 root     root          837 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/cpu_features.c
+    -rw-r--r--    1 root     root         1266 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/cpu_features.h
+    -rw-r--r--    1 root     root         1399 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/crc32.c
+    -rw-r--r--    1 root     root          729 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/crc32.h
+    -rw-r--r--    1 root     root         2302 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/crc32_braid_comb.c
+    -rw-r--r--    1 root     root          908 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/crc32_braid_comb_p.h
+    -rw-r--r--    1 root     root         1172 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/crc32_braid_p.h
+    -rw-r--r--    1 root     root       592143 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/crc32_braid_tbl.h
+    -rw-r--r--    1 root     root        53404 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/deflate.c
+    -rw-r--r--    1 root     root        20011 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/deflate.h
+    -rw-r--r--    1 root     root         4255 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/deflate_fast.c
+    -rw-r--r--    1 root     root         1405 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/deflate_huff.c
+    -rw-r--r--    1 root     root         7148 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/deflate_p.h
+    -rw-r--r--    1 root     root         4531 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/deflate_quick.c
+    -rw-r--r--    1 root     root         3071 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/deflate_rle.c
+    -rw-r--r--    1 root     root         5789 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/deflate_slow.c
+    -rw-r--r--    1 root     root         8408 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/deflate_stored.c
+    -rw-r--r--    1 root     root        14272 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/functable.c
+    -rw-r--r--    1 root     root         2161 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/functable.h
+    -rw-r--r--    1 root     root         5191 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/gzguts.h
+    -rw-r--r--    1 root     root        16548 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/gzlib.c
+    -rw-r--r--    1 root     root        20489 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/gzread.c
+    -rw-r--r--    1 root     root        15793 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/gzwrite.c
+    -rw-r--r--    1 root     root        19152 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/infback.c
+    -rw-r--r--    1 root     root        14914 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/inffast_tpl.h
+    -rw-r--r--    1 root     root         5972 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/inffixed_tbl.h
+    -rw-r--r--    1 root     root        52772 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/inflate.c
+    -rw-r--r--    1 root     root         7820 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/inflate.h
+    -rw-r--r--    1 root     root         7228 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/inflate_p.h
+    -rw-r--r--    1 root     root        12908 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/inftrees.c
+    -rw-r--r--    1 root     root         2921 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/inftrees.h
+    -rw-r--r--    1 root     root          583 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/insert_string.c
+    -rw-r--r--    1 root     root          733 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/insert_string_roll.c
+    -rw-r--r--    1 root     root         3593 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/insert_string_tpl.h
+    -rw-r--r--    1 root     root         9090 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/match_tpl.h
+    -rw-r--r--    1 root     root        31417 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/trees.c
+    -rw-r--r--    1 root     root         1287 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/trees.h
+    -rw-r--r--    1 root     root         7280 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/trees_emit.h
+    -rw-r--r--    1 root     root         7982 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/trees_tbl.h
+    -rw-r--r--    1 root     root         3025 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/uncompr.c
+    -rw-r--r--    1 root     root         2961 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/zmemory.h
+    -rw-r--r--    1 root     root         4394 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/zutil.c
+    -rw-r--r--    1 root     root         3987 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/zutil.h
+    -rw-r--r--    1 root     root          466 2026-02-03 21:10:03 UTC /usr/src/debug/zlib-ng-compat-2.3.3/zutil_p.h
+  zlib-ng-compat:devel=2.3.3-1-0.1
+    Provides:
+      trove: zlib-ng-compat:devel
+
+    Requires:
+      trove: zlib-ng-compat:devellib
+      trove: zlib-ng-compat:lib
+
+    -rw-r--r--    1 root     root         5495 2026-12-16 21:41:02 UTC /usr/include/zconf.h
+    -rw-r--r--    1 root     root        94787 2026-12-16 21:41:02 UTC /usr/include/zlib.h
+    -rw-r--r--    1 root     root          230 2026-12-16 21:41:02 UTC /usr/include/zlib_name_mangling.h
+  zlib-ng-compat:devellib=2.3.3-1-0.1
+    Provides:
+      trove: zlib-ng-compat:devellib
+      soname: ELF64/libz.so(SysV ZLIB_1.2.0 ZLIB_1.2.0.2 ZLIB_1.2.0.8 ZLIB_1.2.12 ZLIB_1.2.2 ZLIB_1.2.2.3 ZLIB_1.2.2.4 ZLIB_1.2.3.3 ZLIB_1.2.3.4 ZLIB_1.2.3.5 ZLIB_1.2.5.1 ZLIB_1.2.5.2 ZLIB_1.2.7.1 ZLIB_1.2.9 aarch64)
+
+    Requires:
+      trove: zlib-ng-compat:devel
+      trove: zlib-ng-compat:lib
+
+    lrwxrwxrwx    1 root     root            9 2026-12-16 21:41:05 UTC /usr/lib64/libz.so -> libz.so.1
+      Provides:
+        soname: ELF64/libz.so(SysV ZLIB_1.2.0 ZLIB_1.2.0.2 ZLIB_1.2.0.8 ZLIB_1.2.12 ZLIB_1.2.2 ZLIB_1.2.2.3 ZLIB_1.2.2.4 ZLIB_1.2.3.3 ZLIB_1.2.3.4 ZLIB_1.2.3.5 ZLIB_1.2.5.1 ZLIB_1.2.5.2 ZLIB_1.2.7.1 ZLIB_1.2.9 aarch64)
+
+    -rw-r--r--    1 root     root          307 2026-12-16 21:41:02 UTC /usr/lib64/pkgconfig/zlib.pc
+      Requires:
+        trove: zlib-ng-compat:devel
+
+  zlib-ng-compat:lib=2.3.3-1-0.1
+    Provides:
+      trove: zlib-ng-compat:lib
+      soname: ELF64/libz.so.1(SysV ZLIB_1.2.0 ZLIB_1.2.0.2 ZLIB_1.2.0.8 ZLIB_1.2.12 ZLIB_1.2.2 ZLIB_1.2.2.3 ZLIB_1.2.2.4 ZLIB_1.2.3.3 ZLIB_1.2.3.4 ZLIB_1.2.3.5 ZLIB_1.2.5.1 ZLIB_1.2.5.2 ZLIB_1.2.7.1 ZLIB_1.2.9 aarch64)
+      soname: ELF64/libz.so.1.3.1.zlib-ng(SysV ZLIB_1.2.0 ZLIB_1.2.0.2 ZLIB_1.2.0.8 ZLIB_1.2.12 ZLIB_1.2.2 ZLIB_1.2.2.3 ZLIB_1.2.2.4 ZLIB_1.2.3.3 ZLIB_1.2.3.4 ZLIB_1.2.3.5 ZLIB_1.2.5.1 ZLIB_1.2.5.2 ZLIB_1.2.7.1 ZLIB_1.2.9 aarch64)
+
+    Requires:
+      abi: ELF64(SysV aarch64)
+      soname: ELF64/libc.so.6(GLIBC_2.17 SysV aarch64)
+
+    -rw-r--r--    1 root     root          809 2026-12-16 21:41:02 UTC /usr/lib64/cmake/ZLIB/ZLIB-targets-release.cmake
+    -rw-r--r--    1 root     root         3779 2026-12-16 21:41:02 UTC /usr/lib64/cmake/ZLIB/ZLIB-targets.cmake
+    -rw-r--r--    1 root     root         1861 2026-12-16 21:41:02 UTC /usr/lib64/cmake/ZLIB/zlib-config-version.cmake
+    -rw-r--r--    1 root     root         1558 2026-12-16 21:41:02 UTC /usr/lib64/cmake/ZLIB/zlib-config.cmake
+    lrwxrwxrwx    1 root     root           21 2026-12-16 21:41:05 UTC /usr/lib64/libz.so.1 -> libz.so.1.3.1.zlib-ng
+      Provides:
+        soname: ELF64/libz.so.1(SysV ZLIB_1.2.0 ZLIB_1.2.0.2 ZLIB_1.2.0.8 ZLIB_1.2.12 ZLIB_1.2.2 ZLIB_1.2.2.3 ZLIB_1.2.2.4 ZLIB_1.2.3.3 ZLIB_1.2.3.4 ZLIB_1.2.3.5 ZLIB_1.2.5.1 ZLIB_1.2.5.2 ZLIB_1.2.7.1 ZLIB_1.2.9 aarch64)
+
+    -rwxr-xr-x    1 root     root       133976 2026-12-16 21:41:05 UTC /usr/lib64/libz.so.1.3.1.zlib-ng
+      Provides:
+        soname: ELF64/libz.so.1(SysV ZLIB_1.2.0 ZLIB_1.2.0.2 ZLIB_1.2.0.8 ZLIB_1.2.12 ZLIB_1.2.2 ZLIB_1.2.2.3 ZLIB_1.2.2.4 ZLIB_1.2.3.3 ZLIB_1.2.3.4 ZLIB_1.2.3.5 ZLIB_1.2.5.1 ZLIB_1.2.5.2 ZLIB_1.2.7.1 ZLIB_1.2.9 aarch64)
+        soname: ELF64/libz.so.1.3.1.zlib-ng(SysV ZLIB_1.2.0 ZLIB_1.2.0.2 ZLIB_1.2.0.8 ZLIB_1.2.12 ZLIB_1.2.2 ZLIB_1.2.2.3 ZLIB_1.2.2.4 ZLIB_1.2.3.3 ZLIB_1.2.3.4 ZLIB_1.2.3.5 ZLIB_1.2.5.1 ZLIB_1.2.5.2 ZLIB_1.2.7.1 ZLIB_1.2.9 aarch64)
+
+      Requires:
+        abi: ELF64(SysV aarch64)
+        soname: ELF64/libc.so.6(GLIBC_2.17 SysV aarch64)
+
+  zlib-ng-compat:supdoc=2.3.3-1-0.1
+    Provides:
+      trove: zlib-ng-compat:supdoc
+
+    Requires:
+       None
+
+    -rw-r--r--    1 root     root        15862 2026-02-03 21:10:03 UTC /usr/share/doc/zlib-ng-compat-2.3.3/README.md
+    -rw-r--r--    1 root     root         1768 2026-02-03 21:10:03 UTC /usr/share/doc/zlib-ng-compat-2.3.3/arch/riscv/README.md
+    -rw-r--r--    1 root     root        11623 2026-02-03 21:10:03 UTC /usr/share/doc/zlib-ng-compat-2.3.3/arch/s390/README.md
+    -rw-r--r--    1 root     root         2086 2026-02-03 21:10:03 UTC /usr/share/doc/zlib-ng-compat-2.3.3/test/README.md
+    -rw-r--r--    1 root     root         1469 2026-02-03 21:10:03 UTC /usr/share/doc/zlib-ng-compat-2.3.3/test/benchmarks/README.md

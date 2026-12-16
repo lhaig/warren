@@ -1002,3 +1002,42 @@ what it needs: `useradd --system conary` in step `user` (and the role in step
 Environment: `WORK`, `REPO_VM_PORT`, `REPO_VM_CPUS`, `REPO_VM_MEMORY`,
 `CONARY_SRC` (default `../conary`), `TIMEOUT` (900 s), `POLL`, `LIMACTL`, `CURL`.
 Exit: 0 ok, 1 failure, 2 usage, 3 status unhealthy, 4 destroy not confirmed.
+
+## zlib-ng-compat as a source-built trove (recipes/zlib-ng-compat)
+
+`recipes/zlib-ng-compat/zlib-ng-compat.recipe` builds zlib-ng 2.3.3 (the
+version of Fedora 45's `zlib-ng-compat-2.3.3-6.fc45`) from the upstream release
+tarball in zlib compatibility mode. The trove name is the capsule's, so
+`conary update` replaces the capsule by name. Committing it and the rMake
+build are separate steps; nothing here commits to the repository.
+
+Conary's source actions have no SHA-256 keyword, so the recipe pins the hash
+and checks it with `sha256sum -c` before extracting; a changed digit fails the
+cook. The pinned SHA-256 was computed from the GitHub archive after its SHA512
+matched the one in Fedora dist-git (`rpms/zlib-ng`, branch f45, `sources`).
+
+Fedora patches left out:
+
+- `far.diff` defines `FAR` in `zconf.h` for old minizip. Only packages built
+  against the headers need it, and none are built here.
+- `pr2152.patch` fixes the RISC-V build without RVV. This is an aarch64 root.
+
+Fedora's native (non compat) zlib-ng library is a different package output and
+is not built. `-DWITH_NEW_STRATEGIES=OFF` and position independent code follow
+Fedora's compat build; `r.CMake` sets only the prefix, so the recipe passes
+`CMAKE_INSTALL_LIBDIR` and `CMAKE_INSTALL_INCLUDEDIR` itself.
+
+Comparing the provides of the source build with the capsule's needs no rMake:
+both are cooked locally with `repo_cvc cook ./recipe` (from `lib/repo.sh`) into
+`.ccs` files, which are not committed. Then:
+
+    devenv/run python3 /distro/provides_diff.py CAPSULE.ccs SOURCE.ccs
+
+It lists every difference in soname provides and file paths over all
+components. `tests/fixtures/zlib-ng-compat-{capsule,source}.deps` are the saved
+`conary showcs --all --all-troves --file-deps --lsl` output of the two cooks;
+`tests/test_provides_diff.py` compares them and names each accepted difference
+(the capsule's `.build-id` links; the source build's `:devel`, `:devellib`,
+`:debuginfo` and `:supdoc` files, the cmake package files and the development
+`libz.so` soname). The `libz.so.1` and `libz.so.1.3.1.zlib-ng` sonames, with
+every `ZLIB_1.2.x` symbol version, and their file paths are identical.

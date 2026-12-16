@@ -1,0 +1,46 @@
+# zlib-ng in zlib compatibility mode, built from source.  Not generated:
+# tracked by hand.  The same trove name as the Fedora capsule, so that
+# conary update replaces the capsule by name.
+#
+# Source: the upstream release tarball.  Conary's source actions have no
+# SHA-256 keyword, so the recipe checks the pinned hash itself, before the
+# tarball is extracted; a mismatch fails the cook.  The hash was checked
+# against Fedora dist-git (rpms/zlib-ng, branch f45, file "sources"), which
+# lists the SHA512 of the same tarball.
+#
+# Built like Fedora 45's zlib-ng-compat (2.3.3-6.fc45): zlib compat on, the
+# new deflate strategies off (they differ from zlib), position independent
+# code.  Fedora patches left out:
+#   far.diff       defines FAR in zconf.h for old minizip; only matters to
+#                  packages built against the headers, and none are built here
+#   pr2152.patch   fixes the RISC-V build without RVV; this is an aarch64 root
+# The native (non compat) zlib-ng library Fedora also builds is not part of
+# zlib-ng-compat and is not built.
+
+
+class ZlibNgCompat(CPackageRecipe):
+    name = 'zlib-ng-compat'
+    version = '2.3.3'
+    sha256 = 'f9c65aa9c852eb8255b636fd9f07ce1c406f061ec19a2e7d508b318ca0c907d1'
+
+    # The capsule set (Fedora runtime rpms) has no compiler, make or cmake,
+    # so the build requirements cannot be named.  The cook runs in the
+    # Fedora 45 container, whose toolchain is the one the capsules were
+    # built for.
+    clearBuildReqs()
+
+    def setup(r):
+        r.macros.sha256 = r.sha256
+        # the tarball is not extracted by addSource
+        r.addSource('https://github.com/zlib-ng/zlib-ng/archive/refs/tags/'
+                    '%(version)s.tar.gz')
+        r.Run("echo '%(sha256)s  %(version)s.tar.gz' | sha256sum -c -")
+        r.Run('tar -xzf %(version)s.tar.gz --strip-components=1')
+        r.CMake('-DZLIB_COMPAT=ON -DWITH_NEW_STRATEGIES=OFF '
+                '-DBUILD_SHARED_LIBS=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON '
+                '-DWITH_GTEST=OFF -DBUILD_TESTING=OFF '
+                '-DCMAKE_INSTALL_LIBDIR=%(libdir)s '
+                '-DCMAKE_INSTALL_INCLUDEDIR=%(includedir)s',
+                objDir='build')
+        r.Make(dir='build')
+        r.MakeInstall(dir='build')

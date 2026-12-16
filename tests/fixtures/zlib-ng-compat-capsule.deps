@@ -1,0 +1,66 @@
+zlib-ng-compat=2.3.3-1-0.1
+  Provides:
+    trove: zlib-ng-compat
+
+  Requires:
+     None
+
+  zlib-ng-compat:debuginfo=2.3.3-1-0.1 [NotByDefault]
+    Provides:
+      trove: zlib-ng-compat:debuginfo
+
+    Requires:
+       None
+
+    -rw-r--r--    1 root     root         3241 2026-12-16 21:41:11 UTC /usr/src/debug/buildlogs/zlib-ng-compat-2.3.3-log.bz2
+    -rw-r--r--    1 root     root         4973 2026-12-16 21:41:11 UTC /usr/src/debug/buildlogs/zlib-ng-compat-2.3.3-xml.bz2
+  zlib-ng-compat:rpm=2.3.3-1-0.1
+    Provides:
+      trove: zlib-ng-compat:rpm
+      soname: ELF64/libz.so.1(SysV ZLIB_1.2.0 ZLIB_1.2.0.2 ZLIB_1.2.0.8 ZLIB_1.2.12 ZLIB_1.2.2 ZLIB_1.2.2.3 ZLIB_1.2.2.4 ZLIB_1.2.3.3 ZLIB_1.2.3.4 ZLIB_1.2.3.5 ZLIB_1.2.5.1 ZLIB_1.2.5.2 ZLIB_1.2.7.1 ZLIB_1.2.9 aarch64)
+      soname: ELF64/libz.so.1.3.1.zlib-ng(SysV ZLIB_1.2.0 ZLIB_1.2.0.2 ZLIB_1.2.0.8 ZLIB_1.2.12 ZLIB_1.2.2 ZLIB_1.2.2.3 ZLIB_1.2.2.4 ZLIB_1.2.3.3 ZLIB_1.2.3.4 ZLIB_1.2.3.5 ZLIB_1.2.5.1 ZLIB_1.2.5.2 ZLIB_1.2.7.1 ZLIB_1.2.9 aarch64)
+      rpm: libz.so.1[64bit](ZLIB_1.2.0 ZLIB_1.2.0.2 ZLIB_1.2.0.8 ZLIB_1.2.12 ZLIB_1.2.2 ZLIB_1.2.2.3 ZLIB_1.2.2.4 ZLIB_1.2.3.3 ZLIB_1.2.3.4 ZLIB_1.2.3.5 ZLIB_1.2.5.1 ZLIB_1.2.5.2 ZLIB_1.2.7.1 ZLIB_1.2.9)
+      rpm: zlib
+      rpm: zlib-0:1.3.1
+      rpm: zlib-1.3.1
+      rpm: zlib-ng-compat
+      rpm: zlib-ng-compat-0:2.3.3
+      rpm: zlib-ng-compat-0:2.3.3-6.fc45
+      rpm: zlib-ng-compat-2.3.3
+      rpm: zlib-ng-compat-2.3.3-6.fc45
+      rpm: zlib-ng-compat[aarch-64]
+      rpm: zlib-ng-compat[aarch-64]-0:2.3.3
+      rpm: zlib-ng-compat[aarch-64]-0:2.3.3-6.fc45
+      rpm: zlib-ng-compat[aarch-64]-2.3.3
+      rpm: zlib-ng-compat[aarch-64]-2.3.3-6.fc45
+      rpm: zlib[aarch-64]
+      rpm: zlib[aarch-64]-0:1.3.1
+      rpm: zlib[aarch-64]-1.3.1
+
+    Requires:
+      abi: ELF64(SysV aarch64)
+      soname: ELF64/ld-linux-aarch64.so.1(GLIBC_2.17 SysV aarch64)
+      soname: ELF64/libc.so.6(GLIBC_2.17 GLIBC_ABI_DT_RELR SysV aarch64)
+      rpm: rtld[GNU_HASH]
+      rpmlib: CompressedFileNames
+      rpmlib: FileDigests
+      rpmlib: PayloadFilesHavePrefix
+      rpmlib: PayloadIsZstd
+
+    drwxr-xr-x    1 root     root            0 2026-07-17 00:00:00 UTC /usr/lib/.build-id
+    drwxr-xr-x    1 root     root            0 2026-07-17 00:00:00 UTC /usr/lib/.build-id/e6
+    lrwxrwxrwx    1 root     root           43 2026-07-17 00:00:00 UTC /usr/lib/.build-id/e6/d43692863c20c7b8dbff58465ccb390b807e95 -> ../../../../usr/lib64/libz.so.1.3.1.zlib-ng
+    lrwxrwxrwx    1 root     root           21 2026-07-17 00:00:00 UTC /usr/lib64/libz.so.1 -> libz.so.1.3.1.zlib-ng
+      Provides:
+        soname: ELF64/libz.so.1(SysV ZLIB_1.2.0 ZLIB_1.2.0.2 ZLIB_1.2.0.8 ZLIB_1.2.12 ZLIB_1.2.2 ZLIB_1.2.2.3 ZLIB_1.2.2.4 ZLIB_1.2.3.3 ZLIB_1.2.3.4 ZLIB_1.2.3.5 ZLIB_1.2.5.1 ZLIB_1.2.5.2 ZLIB_1.2.7.1 ZLIB_1.2.9 aarch64)
+
+    -rwxr-xr-x    1 root     root       136568 2026-07-17 00:00:00 UTC /usr/lib64/libz.so.1.3.1.zlib-ng
+      Provides:
+        soname: ELF64/libz.so.1(SysV ZLIB_1.2.0 ZLIB_1.2.0.2 ZLIB_1.2.0.8 ZLIB_1.2.12 ZLIB_1.2.2 ZLIB_1.2.2.3 ZLIB_1.2.2.4 ZLIB_1.2.3.3 ZLIB_1.2.3.4 ZLIB_1.2.3.5 ZLIB_1.2.5.1 ZLIB_1.2.5.2 ZLIB_1.2.7.1 ZLIB_1.2.9 aarch64)
+        soname: ELF64/libz.so.1.3.1.zlib-ng(SysV ZLIB_1.2.0 ZLIB_1.2.0.2 ZLIB_1.2.0.8 ZLIB_1.2.12 ZLIB_1.2.2 ZLIB_1.2.2.3 ZLIB_1.2.2.4 ZLIB_1.2.3.3 ZLIB_1.2.3.4 ZLIB_1.2.3.5 ZLIB_1.2.5.1 ZLIB_1.2.5.2 ZLIB_1.2.7.1 ZLIB_1.2.9 aarch64)
+
+      Requires:
+        abi: ELF64(SysV aarch64)
+        soname: ELF64/ld-linux-aarch64.so.1(GLIBC_2.17 SysV aarch64)
+        soname: ELF64/libc.so.6(GLIBC_2.17 GLIBC_ABI_DT_RELR SysV aarch64)
+
