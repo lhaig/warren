@@ -1,0 +1,5 @@
+# Packages of the manifest that are built from source (recipes/NAME/NAME.recipe)
+# instead of being a Fedora capsule, once build-source.sh has committed the
+# build.  One name per line.  group_state.py pins their full version in
+# group-bootstrap, install-root.sh does not look for them in the rpm database.
+zlib-ng-compat   # recipes/zlib-ng-compat: zlib compat mode, upstream tarball

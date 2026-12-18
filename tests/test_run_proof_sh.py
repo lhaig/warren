@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(HERE, "run-proof.sh")
 BASH = "/bin/bash" if os.path.exists("/bin/bash") else "bash"
 
-STAGES = ["fetch", "recipes", "repo", "conary", "group", "root", "image",
+STAGES = ["fetch", "recipes", "repo", "conary", "source", "group", "root", "image",
           "boot-qemu", "boot-lima"]
 
 STUB = r"""#!/bin/bash
@@ -42,7 +42,8 @@ def env(tmp_path):
     stub.mkdir()
     devenv = src / "devenv" / "run"
     boot = tmp_path / "boot-vm.sh"
-    for p, name in ((devenv, "devenv"), (boot, "bootvm")):
+    rdevenv = tmp_path / "run-rmake"
+    for p, name in ((devenv, "devenv"), (boot, "bootvm"), (rdevenv, "rdevenv")):
         p.write_text(STUB.replace('$STUB_NAME', name))
         p.chmod(0o755)
     # the real script copied next to a work/ of its own
@@ -51,6 +52,7 @@ def env(tmp_path):
     (d / "run-proof.sh").write_text(open(SCRIPT).read())
     (d / "work").mkdir()
     e = dict(os.environ, CONARY_SRC=str(src), DEVENV=str(devenv), BOOT_VM=str(boot),
+             RMAKE_DEVENV=str(rdevenv),
              STUB_DIR=str(stub), STUB_FAIL_MATCH="")
     e["_script"] = str(d / "run-proof.sh")
     # an exported REPO_MODE on the host must not switch the default tests
@@ -99,31 +101,34 @@ def test_all_stages_in_order_with_exact_argv(env):
         "devenv bash /distro/commit-capsules.sh /distro/work",
         "devenv bash /distro/commit-conary.sh /distro/work",
         "devenv bash /distro/check-conary.sh",
+        "rdevenv --root bash /distro/build-source.sh /distro/work",
         "devenv bash /distro/commit-group.sh /distro/work",
         "devenv --root bash /distro/install-root.sh /distro/work --force",
         "devenv --root bash /distro/make-image.sh",
         "bootvm qemu %s/image.raw" % os.path.realpath(work(env)),
         "bootvm lima %s/image.raw" % os.path.realpath(work(env)),
     ]
-    for line in c[:8]:
+    for line in c[:7]:
         assert "cwd=%s" % cw in line
     assert all(l.endswith("stdin=eof") for l in c), c
     # one log per stage
-    logs = sorted(os.listdir(os.path.join(work(env), "proof", "logs")))
+    logs = sorted(os.listdir(os.path.join(work(env), "proof", "logs")),
+                  key=lambda f: int(f.split("-")[0]))
     assert logs == ["%d-%s.log" % (i + 1, s) for i, s in enumerate(STAGES)]
 
 
 def test_root_flag_only_on_root_and_image(env):
     run(env)
     with_root = [l.split(" | ")[0] for l in calls(env) if " --root " in l]
-    assert len(with_root) == 2
-    assert "install-root" in with_root[0] and "make-image" in with_root[1]
+    assert len(with_root) == 3
+    assert "build-source" in with_root[0] and "install-root" in with_root[1]
+    assert "make-image" in with_root[2]
 
 
 @pytest.mark.parametrize("k", range(len(STAGES)))
 def test_stops_at_first_failure(env, k):
     marks = ["fetch-rpms", "make-capsules", "commit-capsules", "check-conary",
-             "commit-group", "install-root", "make-image", "qemu", "lima"]
+             "build-source", "commit-group", "install-root", "make-image", "qemu", "lima"]
     e = dict(env, STUB_FAIL_MATCH=marks[k], STUB_FAIL_RC="7")
     rc, out = run(e)
     assert rc == 7
@@ -243,8 +248,8 @@ def test_missing_work_dir_is_created(env):
 URL = "https://host.docker.internal:8443/conary/"
 PW = "s3cr3t-tok-9f8a7b6c5d4e"
 PREFIX = "env REPO_MODE=hosted REPO_URL=%s " % URL
-REPO_USING = {"commit-capsules", "commit-conary", "check-conary", "commit-group",
-              "install-root"}
+REPO_USING = {"commit-capsules", "commit-conary", "check-conary", "build-source",
+              "commit-group", "install-root"}
 
 
 def vm_files(env, pw=PW):
@@ -264,11 +269,12 @@ def test_hosted_flag_prefixes_exactly_the_repo_using_calls(env):
     assert rc == 0, out
     assert "run-proof: repository hosted %s" % URL in out
     a = argvs(env)
-    assert len(a) == 10
+    assert len(a) == 11
     for line in a:
         uses = any(n in line for n in REPO_USING)
         assert (PREFIX in line) == uses, line
     assert "devenv --root %sbash /distro/install-root.sh /distro/work --force" % PREFIX in a
+    assert "rdevenv --root %sbash /distro/build-source.sh /distro/work" % PREFIX in a
     assert "devenv %sbash /distro/commit-capsules.sh /distro/work" % PREFIX in a
     assert "devenv --root bash /distro/make-image.sh" in a
 
@@ -374,3 +380,40 @@ def test_hosted_stage_times_printed(env):
         assert "PASS %s (" % s in out
     assert "stage times" in out and "total" in out
     assert "repo " in out.split("stage times")[1]
+
+
+def test_source_stage_needs_the_vm_files_in_hosted_mode(env):
+    rc, out = run(env, "--repo", "hosted", "--only", "source")
+    assert rc == 2 and "repo-vm.sh up" in out
+    assert calls(env) == []
+
+
+def test_hosted_from_source_checks_the_files(env):
+    rc, out = run(env, "--repo", "hosted", "--from", "source")
+    assert rc == 2 and "repo-vm.sh up" in out
+
+
+def test_source_stage_in_local_mode_needs_no_files_and_has_no_prefix(env):
+    rc, out = run(env, "--only", "source")
+    assert rc == 0, out
+    assert argvs(env) == ["rdevenv --root bash /distro/build-source.sh /distro/work"]
+
+
+def test_source_stage_runs_between_conary_and_group(env):
+    rc, out = run(env)
+    order = [m for m in out.splitlines() if m.startswith("run-proof: stage ") and m.split()[2].isdigit()]
+    names = [m.split()[3].rstrip(",") for m in order]
+    assert names == STAGES
+
+
+def test_rmake_devenv_defaults_to_run_rmake_next_to_devenv_run(env, tmp_path):
+    e = dict(env)
+    del e["RMAKE_DEVENV"]
+    src = e["CONARY_SRC"]
+    # the default is $CONARY_SRC/devenv/run-rmake
+    rr = os.path.join(src, "devenv", "run-rmake")
+    open(rr, "w").write(open(e["DEVENV"]).read().replace('echo "devenv ', 'echo "rdevenv '))
+    os.chmod(rr, 0o755)
+    rc, out = run(e, "--only", "source")
+    assert rc == 0, out
+    assert argvs(e) == ["rdevenv --root bash /distro/build-source.sh /distro/work"]

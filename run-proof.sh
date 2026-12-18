@@ -9,17 +9,18 @@
 #   2 recipes    make-capsules.py           container
 #   3 repo       commit-capsules.sh         container
 #   4 conary     commit-conary.sh, check-conary.sh   container
-#   5 group      commit-group.sh            container
-#   6 root       install-root.sh --force    container, --root
-#   7 image      make-image.sh              container, --root
-#   8 boot-qemu  boot-vm.sh qemu            host
-#   9 boot-lima  boot-vm.sh lima            host
+#   5 source     build-source.sh            rMake container, --root
+#   6 group      commit-group.sh            container
+#   7 root       install-root.sh --force    container, --root
+#   8 image      make-image.sh              container, --root
+#   9 boot-qemu  boot-vm.sh qemu            host
+#  10 boot-lima  boot-vm.sh lima            host
 #
 # Container stages run as `devenv/run [--root] CMD... </dev/null` from the
 # conary checkout (CONARY_SRC, default ../conary).  Each stage logs to
 # work/proof/logs/N-STAGE.log.  PASS or FAIL per stage; the first failure
 # stops the run (exit status is the failed stage's, FAIL shows the last 40
-# log lines).  ALL STAGES PASSED (exit 0) only when all 9 ran and passed;
+# log lines).  ALL STAGES PASSED (exit 0) only when all 10 ran and passed;
 # after --from / --only it is SELECTED STAGES PASSED.
 #
 # --clean first removes what the stages produce: a fixed list under work/ and
@@ -33,14 +34,21 @@
 # the admin password from work/repo-vm/, read inside the container.  The
 # password is never on a command line.
 #
+# The source stage builds zlib-ng-compat from source with rMake (build-source.sh)
+# and commits it to the hosted repository, so that group-bootstrap carries the
+# source build and not the Fedora capsule.  It runs in the rMake container
+# (RMAKE_DEVENV, default $CONARY_SRC/devenv/run-rmake: --cap-add SYS_ADMIN for
+# the chroot).  In --repo local mode it only logs that nothing is built and
+# group-bootstrap keeps the capsule.
+#
 # Environment: REPO_MODE, REPO_URL, CONARY_SRC, DEVENV (default $CONARY_SRC/devenv/run),
-# BOOT_VM (default boot-vm.sh), WORK (must be this directory's work/).
+# RMAKE_DEVENV (default $CONARY_SRC/devenv/run-rmake), BOOT_VM (default boot-vm.sh), WORK (must be this directory's work/).
 # Exit: 0 passed, 2 usage, otherwise the failed stage's status.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-STAGES="fetch recipes repo conary group root image boot-qemu boot-lima"
-NSTAGES=9
+STAGES="fetch recipes repo conary source group root image boot-qemu boot-lima"
+NSTAGES=10
 
 usage() {
     echo "usage: $0 [--clean] [--repo local|hosted] [--from STAGE | --only STAGE]" >&2
@@ -116,6 +124,7 @@ CONARY_SRC=${CONARY_SRC:-$HERE/../conary}
 }
 CONARY_SRC=$(cd "$CONARY_SRC" && pwd -P)
 DEVENV=${DEVENV:-$CONARY_SRC/devenv/run}
+RMAKE_DEVENV=${RMAKE_DEVENV:-$CONARY_SRC/devenv/run-rmake}
 BOOT_VM=${BOOT_VM:-$HERE/boot-vm.sh}
 # the container paths are /distro/work: the host work/ must be that directory
 WORK=${WORK-$HERE/work}
@@ -132,7 +141,7 @@ LOGS=$WORK/proof/logs
 # hosted mode needs the VM's files when a repository stage is in range; only
 # their presence is tested here, the password is never read on the host
 if [ "$repo_mode" = hosted ]; then
-    for n in 3 4 5 6; do
+    for n in 3 4 5 6 7; do
         if [ "$n" -ge "$first" ] && [ "$n" -le "$last" ]; then
             for f in ca.crt admin-password; do
                 [ -s "$WORK/repo-vm/$f" ] || {
@@ -171,16 +180,20 @@ mkdir -p "$LOGS"
 # every command is chained with && and `|| return`: stage_cmd runs under `||`
 # where set -e is off
 container() { (cd "$CONARY_SRC" && "$DEVENV" "$@" < /dev/null); }
+# the rMake container: the same, with the capability the chroot needs
+rmake_container() { (cd "$CONARY_SRC" && "$RMAKE_DEVENV" "$@" < /dev/null); }
 # rcontainer: a container call that uses the repository; hosted mode hands it
 # the settings (devenv/run does not pass the environment).  Leading
 # --root is kept in front of `env`.
+# $RUNNER is the container function to use (default container).
 rcontainer() {
+    local run=${RUNNER:-container}
     if [ "$repo_mode" = hosted ]; then
         local root=()
         if [ "$1" = --root ]; then root=(--root); shift; fi
-        container ${root[@]+"${root[@]}"} env REPO_MODE=hosted "REPO_URL=$REPO_URL" "$@"
+        "$run" ${root[@]+"${root[@]}"} env REPO_MODE=hosted "REPO_URL=$REPO_URL" "$@"
     else
-        container "$@"
+        "$run" "$@"
     fi
 }
 
@@ -193,6 +206,7 @@ stage_cmd() {
         rcontainer bash /distro/commit-conary.sh /distro/work || return 1
         rcontainer bash /distro/check-conary.sh
         ;;
+    source) RUNNER=rmake_container rcontainer --root bash /distro/build-source.sh /distro/work ;;
     group) rcontainer bash /distro/commit-group.sh /distro/work ;;
     root) rcontainer --root bash /distro/install-root.sh /distro/work --force ;;
     image) container --root bash /distro/make-image.sh ;;

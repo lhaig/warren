@@ -77,6 +77,142 @@ def test_plan_uses_the_mapped_conary_version():
         ("a", "1.0_git1", "skip"), ("b", "1.0", "full")]
 
 
+# ---- a release-only change of the same upstream version ---------------------
+
+def E2(name, version="1.0", release="1.fc45"):
+    return manifest.Entry(name, "0", version, release, "aarch64", SHA)
+
+
+def files(*names):
+    """rq --ls output of sources: top-level files, then package paths."""
+    out = []
+    for n in names:
+        out += [n, n.rsplit("-", 2)[0] + ".recipe", "/usr/bin/x"]
+    return "\n".join(out) + "\n"
+
+
+def test_parse_rpm_files_maps_names_and_ignores_paths():
+    text = files("glibc-2.44-2.fc45.aarch64.rpm",
+                 "glibc-common-2.44-2.fc45.aarch64.rpm",
+                 "ca-certificates-2026.2-1.fc45.noarch.rpm")
+    assert capsule_state.parse_rpm_files(text) == {
+        "glibc": {"glibc-2.44-2.fc45.aarch64.rpm"},
+        "glibc-common": {"glibc-common-2.44-2.fc45.aarch64.rpm"},
+        "ca-certificates": {"ca-certificates-2026.2-1.fc45.noarch.rpm"}}
+
+
+PLAN_RQ = rq("a:source=%s/1.0-1" % LABEL, "a=%s/1.0-1-1" % LABEL)
+
+
+def test_plan_release_bump_resyncs():
+    old = files("a-1.0-1.fc45.aarch64.rpm")
+    got = capsule_state.plan([E2("a", release="2.fc45")], PLAN_RQ, LABEL, old)
+    assert got == [("a", "1.0", "resync")]
+
+
+def test_plan_identical_nevra_skips():
+    cur = files("a-1.0-1.fc45.aarch64.rpm")
+    got = capsule_state.plan([E2("a")], PLAN_RQ, LABEL, cur)
+    assert got == [("a", "1.0", "skip")]
+
+
+def test_plan_without_file_listing_keeps_the_version_only_decision():
+    got = capsule_state.plan([E2("a", release="2.fc45")], PLAN_RQ, LABEL)
+    assert got == [("a", "1.0", "skip")]
+
+
+def test_plan_resynced_source_without_new_binary_cooks():
+    # killed between the commit of the new release and its cook
+    text = rq("a:source=%s/1.0-2" % LABEL, "a=%s/1.0-1-1" % LABEL)
+    cur = files("a-1.0-2.fc45.aarch64.rpm")
+    got = capsule_state.plan([E2("a", release="2.fc45")], text, LABEL, cur)
+    assert got == [("a", "1.0", "cook")]
+
+
+def test_plan_resynced_and_cooked_skips():
+    text = rq("a:source=%s/1.0-2" % LABEL, "a=%s/1.0-2-1" % LABEL)
+    cur = files("a-1.0-2.fc45.aarch64.rpm")
+    got = capsule_state.plan([E2("a", release="2.fc45")], text, LABEL, cur)
+    assert got == [("a", "1.0", "skip")]
+
+
+def test_plan_version_change_resyncs_and_epoch_alone_is_not_visible():
+    old = files("a-1.0-1.fc45.aarch64.rpm")
+    e = manifest.Entry("a", "1", "1.0", "1.fc45", "aarch64", SHA)
+    # the rpm file name carries no epoch: an epoch-only change is not seen
+    assert capsule_state.plan([e], PLAN_RQ, LABEL, old) == [("a", "1.0", "skip")]
+    got = capsule_state.plan([E2("a", "1.1")], PLAN_RQ, LABEL, old)
+    assert got == [("a", "1.1", "resync")]
+
+
+def test_plan_source_built_name_is_never_resynced():
+    # the latest binary is the source build 1.0-2-1 (no :rpm needed to tell:
+    # it is in the source-built list), its source holds a recipe and a tarball
+    text = rq("s:source=%s/1.0-2" % LABEL, "s=%s/1.0-2-1" % LABEL)
+    got = capsule_state.plan([E2("s", release="9.fc45")], text, LABEL,
+                             files("s-1.0-1.fc45.aarch64.rpm"),
+                             source_built={"s"})
+    assert got == [("s", "1.0", "skip")]
+    # and without an rpm in the latest source there is nothing to compare
+    got = capsule_state.plan([E2("s", release="9.fc45")], text, LABEL,
+                             "1.0.tar.gz\ns.recipe\n/usr/lib/x\n")
+    assert got == [("s", "1.0", "skip")]
+
+
+def test_plan_source_built_upstream_bump_is_held_not_resynced():
+    # the manifest moved to 1.1; the label holds the source build of 1.0
+    text = rq("s:source=%s/1.0-2" % LABEL, "s=%s/1.0-2-1" % LABEL)
+    no_rpm = "1.0.tar.gz\ns.recipe\n/usr/lib/x\n"
+    for listing in (no_rpm, None):
+        got = capsule_state.plan([E2("s", "1.1")], text, LABEL, listing,
+                                 source_built={"s"})
+        assert got == [("s", "1.1", "hold")]
+
+
+def test_plan_source_built_name_with_only_a_capsule_still_resyncs():
+    # local mode, or before the source stage: the capsule is all there is
+    text = rq("s:source=%s/1.0-1" % LABEL, "s=%s/1.0-1-1" % LABEL)
+    got = capsule_state.plan([E2("s", "1.1")], text, LABEL,
+                             files("s-1.0-1.fc45.aarch64.rpm"),
+                             source_built={"s"})
+    assert got == [("s", "1.1", "resync")]
+    got = capsule_state.plan([E2("s", "1.1")], "", LABEL, "",
+                             source_built={"s"})
+    assert got == [("s", "1.1", "full")]
+
+
+def test_cli_plan_prints_hold(tmp_path, capsys, monkeypatch):
+    import io
+    m = tmp_path / "manifest.tsv"
+    manifest.write_manifest([E2("s", "1.1")], m)
+    f = tmp_path / "files.txt"
+    f.write_text("s.recipe\n")
+    sb = tmp_path / "sb.txt"
+    sb.write_text("s\n")
+    monkeypatch.setattr("sys.stdin", io.StringIO(
+        rq("s:source=%s/1.0-2" % LABEL, "s=%s/1.0-2-1" % LABEL)))
+    assert capsule_state.main(["plan", str(m), LABEL, "--files", str(f),
+                               "--source-built", str(sb)]) == 0
+    assert capsys.readouterr().out == "s\t1.1\thold\n"
+
+
+def test_cli_plan_with_files_and_source_built(tmp_path, capsys, monkeypatch):
+    import io
+    m = tmp_path / "manifest.tsv"
+    manifest.write_manifest([E2("a", release="2.fc45"),
+                             E2("s", release="9.fc45")], m)
+    f = tmp_path / "files.txt"
+    f.write_text(files("a-1.0-1.fc45.aarch64.rpm", "s-1.0-1.fc45.aarch64.rpm"))
+    sb = tmp_path / "source-built.txt"
+    sb.write_text("s   # built from source\n")
+    text = rq("a:source=%s/1.0-1" % LABEL, "a=%s/1.0-1-1" % LABEL,
+              "s:source=%s/1.0-2" % LABEL, "s=%s/1.0-2-1" % LABEL)
+    monkeypatch.setattr("sys.stdin", io.StringIO(text))
+    assert capsule_state.main(["plan", str(m), LABEL, "--files", str(f),
+                               "--source-built", str(sb)]) == 0
+    assert capsys.readouterr().out == "a\t1.0\tresync\ns\t1.0\tskip\n"
+
+
 # ---- manifest vs query -----------------------------------------------------
 
 def test_verify_ok_ignores_sources_and_components():

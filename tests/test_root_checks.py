@@ -186,3 +186,106 @@ def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
     r = _root(tmp_path, PW, GR)
     assert rc.main(["passwd-check", r]) == 0
     assert rc.main(["bogus"]) == 2
+
+
+# ---- source-built names (6.9) -------------------------------------------------
+
+def test_nevra_diff_excludes_a_source_built_name_the_rpmdb_does_not_hold():
+    qa = "bash\t0\t5.3\t1.fc45\taarch64\n"
+    assert rc.nevra_diff(ENTRIES, qa) == (["tzdata-2:2026a-1.fc45.noarch"], [])
+    assert rc.nevra_diff(ENTRIES, qa, exclude={"tzdata"}) == ([], [])
+
+
+def test_an_excluded_name_that_is_in_the_rpmdb_is_still_compared():
+    # an exclusion only forgives a missing rpm, not a wrong one
+    qa = GOOD.replace("2026a", "2026b")
+    missing, extra = rc.nevra_diff(ENTRIES, qa, exclude={"tzdata"})
+    assert extra == ["tzdata-2:2026b-1.fc45.noarch"]
+    assert missing == ["tzdata-2:2026a-1.fc45.noarch"]
+
+
+def test_cli_exclude(tmp_path, monkeypatch, capsys):
+    mf = tmp_path / "m.tsv"
+    manifest.write_manifest(ENTRIES, str(mf))
+    qa = "bash\t0\t5.3\t1.fc45\taarch64\n"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(qa))
+    assert rc.main(["nevra-diff", str(mf)]) == 1
+    monkeypatch.setattr(sys, "stdin", io.StringIO(qa))
+    assert rc.main(["nevra-diff", str(mf), "--exclude", "tzdata"]) == 0
+    assert "excluded 1 source-built" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "stdin", io.StringIO(qa))
+    assert rc.main(["nevra-diff", str(mf), "--exclude", "nope"]) == 1
+
+
+def test_source_built_in_root_picks_names_conary_holds_without_an_rpm():
+    # conary query --troves lists :rpm for a capsule, other components otherwise
+    capsule = "zlib-ng-compat=2.3.3-1-1\n  zlib-ng-compat:rpm=2.3.3-1-1\n"
+    built = "zlib-ng-compat=2.3.3-2-1\n  zlib-ng-compat:lib=2.3.3-2-1\n"
+    assert rc.source_built_installed(capsule, "zlib-ng-compat") is False
+    assert rc.source_built_installed(built, "zlib-ng-compat") is True
+    assert rc.source_built_installed("", "zlib-ng-compat") is False
+
+
+SHIPPED_LD = "include ld.so.conf.d/*.conf\n"
+
+
+def test_ld_so_conf_content_check():
+    assert rc.ld_so_conf_ok(SHIPPED_LD, SHIPPED_LD + "/usr/lib64\n")
+    assert rc.ld_so_conf_ok(SHIPPED_LD.rstrip("\n"), SHIPPED_LD + "/usr/lib64\n")
+    for bad in (SHIPPED_LD, "", SHIPPED_LD + "/usr/lib64\n/opt/x\n",
+                SHIPPED_LD + "/opt/x\n", "/usr/lib64\n" + SHIPPED_LD,
+                SHIPPED_LD + "/usr/lib64\n/usr/lib64\n"):
+        assert not rc.ld_so_conf_ok(SHIPPED_LD, bad)
+
+
+def test_ld_so_conf_is_accepted_only_when_the_root_checks_out():
+    ok, bad = rc.classify_verify([("Mod", "/etc/ld.so.conf")], set(),
+                                 ld_so_conf_ok=True)
+    assert ok and not bad
+    assert "ldconfig" in ok[0][2]
+    # capsule-only root, or other content: not explained
+    ok, bad = rc.classify_verify([("Mod", "/etc/ld.so.conf")], set())
+    assert bad == [("Mod", "/etc/ld.so.conf")] and not ok
+    ok, bad = rc.classify_verify([("Del", "/etc/ld.so.conf")], set(),
+                                 ld_so_conf_ok=True)
+    assert bad and not ok
+
+
+def _classify(tmp_path, monkeypatch, capsys, actual, *extra):
+    import io
+    ghosts = tmp_path / "ghosts"
+    ghosts.write_text("")
+    shipped = tmp_path / "shipped"
+    shipped.write_text(SHIPPED_LD)
+    act = tmp_path / "actual"
+    act.write_text(actual)
+    args = ["verify-classify", str(ghosts)]
+    if extra:
+        args += ["--ld-so-conf", str(shipped), str(act)]
+    monkeypatch.setattr(sys, "stdin", io.StringIO(
+        "   Mod -rw-r--r--    1 root  root  26 2026-03-31 15:27:12 UTC "
+        "/etc/ld.so.conf\n   --->  -rw-r--r--    1 root  root  38 "
+        "2026-03-31 15:27:12 UTC\n"))
+    code = rc.main(args)
+    capsys.readouterr()
+    return code
+
+
+def test_cli_ld_so_conf_accepted_and_rejected(tmp_path, monkeypatch, capsys):
+    good = SHIPPED_LD + "/usr/lib64\n"
+    assert _classify(tmp_path, monkeypatch, capsys, good, "x") == 0
+    assert _classify(tmp_path, monkeypatch, capsys, good + "/evil\n", "x") == 1
+    # no source-built trove in the root: the option is not given
+    assert _classify(tmp_path, monkeypatch, capsys, good) == 1
+
+
+def test_require_source_built_reports_names_missing_from_the_root(
+        monkeypatch, capsys):
+    assert rc.missing_source_built("zlib-ng-compat\n", ["zlib-ng-compat"]) == []
+    assert rc.missing_source_built("", ["zlib-ng-compat", "x"]) == [
+        "zlib-ng-compat", "x"]
+    monkeypatch.setattr(sys, "stdin", io.StringIO("zlib-ng-compat\n"))
+    assert rc.main(["require-source-built", "zlib-ng-compat"]) == 0
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert rc.main(["require-source-built", "zlib-ng-compat"]) == 1
+    assert "zlib-ng-compat is not installed" in capsys.readouterr().err

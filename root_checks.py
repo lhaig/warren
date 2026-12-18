@@ -1,14 +1,26 @@
 #!/usr/bin/env python3
 """Checks on the root installed by install-root.sh.
 
-  root_checks.py nevra-diff MANIFEST < rpm-qa     -> missing/extra NEVRAs; exit 1
+  root_checks.py nevra-diff MANIFEST [--exclude NAME...] < rpm-qa
+                                                  -> missing/extra NEVRAs; exit 1
+                                                     (--exclude: source-built
+                                                     names without an rpm entry)
+  root_checks.py source-built NAME < conary-query-troves
+                                                  -> exit 0 if NAME is installed
+                                                     as a source build, not a capsule
   root_checks.py count MANIFEST EXTRA < conary-query
                                                   -> trove count; exit 1 unless
                                                      manifest lines + EXTRA
-  root_checks.py verify-classify GHOSTS < conary-verify
+  root_checks.py require-source-built NAME... < installed-names
+                                                  -> exit 1 if a NAME is not listed
+  root_checks.py verify-classify GHOSTS [--ld-so-conf SHIPPED ACTUAL] < conary-verify
                                                   -> accepted differences with
                                                      reasons; exit 1 on any other
-                                                     (GHOSTS: rpm file list, below)
+                                                     (GHOSTS: rpm file list, below;
+                                                     --ld-so-conf: only given when
+                                                     the root holds a source-built
+                                                     trove, accepts SHIPPED + the
+                                                     /usr/lib64 line as ACTUAL)
   root_checks.py passwd-check ROOT                -> root, sshd, systemd-* users
                                                      and their groups; exit 1
   root_checks.py version VERSION_PREFIX < conary-version
@@ -27,6 +39,7 @@ import re
 import sys
 
 import manifest
+import source_state
 
 GHOST_REASON = ("rpm %ghost: rpm owns the path but does not install its "
                 "content; scriptlets and programs create or change it, or "
@@ -56,6 +69,24 @@ ACCEPTED = [
 ]
 
 
+# Not in ACCEPTED: only explained when the root holds a source-built (non-capsule)
+# trove and the file is glibc's shipped one plus the line below.
+LD_SO_CONF = "/etc/ld.so.conf"
+LD_SO_CONF_LINE = "/usr/lib64"
+LD_SO_CONF_REASON = ("glibc's config file; Conary's ldconfig tag handler adds "
+                     "/usr/lib64 when a trove with a shared library that is "
+                     "not a capsule is installed (the source-built "
+                     "zlib-ng-compat, source-built.txt)")
+
+
+def ld_so_conf_ok(shipped, actual):
+    """True when ACTUAL is SHIPPED (glibc's rpm content) with exactly one
+    ``/usr/lib64`` line appended."""
+    if shipped and not shipped.endswith("\n"):
+        shipped += "\n"
+    return actual == shipped + LD_SO_CONF_LINE + "\n"
+
+
 SAMPLE = 5
 SAMPLE_ALL = 12
 
@@ -82,12 +113,36 @@ def fmt(t):
     return "%s-%s:%s-%s.%s" % t
 
 
-def nevra_diff(entries, rpm_qa_text):
-    """(missing, extra): sorted NEVRA strings, manifest vs installed."""
-    want = manifest_nevras(entries)
+def nevra_diff(entries, rpm_qa_text, exclude=()):
+    """(missing, extra): sorted NEVRA strings, manifest vs installed.
+
+    ``exclude`` names source-built packages (source-built.txt): installed as
+    ordinary troves they have no rpm database entry, so a missing one is not a
+    difference.  An rpm of that name that is present is still compared.
+    """
+    want = {t for t in manifest_nevras(entries)}
     have = read_nevras(rpm_qa_text)
+    have_names = {t[0] for t in have}
+    want = {t for t in want if t[0] not in exclude or t[0] in have_names}
     return (sorted(fmt(t) for t in want - have),
             sorted(fmt(t) for t in have - want))
+
+
+def source_built_installed(query_troves_text, name):
+    """True when ``conary query NAME --troves`` shows NAME installed without a
+    :rpm component, that is as a source build and not as a capsule."""
+    for n, _, comps in source_state.parse_troves(query_troves_text):
+        if n == name:
+            return "rpm" not in comps
+    return False
+
+
+def missing_source_built(installed_text, names):
+    """The NAMES that are not in INSTALLED_TEXT (one name per line): in
+    hosted mode each name of source-built.txt must be installed as a
+    non-capsule trove."""
+    have = {l.strip() for l in installed_text.splitlines() if l.strip()}
+    return [n for n in names if n not in have]
 
 
 def count_troves(text):
@@ -143,13 +198,19 @@ def parse_verify(text):
     return out
 
 
-def classify_verify(diffs, ghosts=frozenset(), accepted=None):
-    """(accepted, rejected): lists of (kind, path[, reason])."""
+def classify_verify(diffs, ghosts=frozenset(), accepted=None,
+                    ld_so_conf_ok=False):
+    """(accepted, rejected): lists of (kind, path[, reason]).  ld_so_conf_ok:
+    the root holds a source-built trove and /etc/ld.so.conf has the expected
+    content (ld_so_conf_ok())."""
     table = ACCEPTED if accepted is None else accepted
     ok, bad = [], []
     for kind, path in diffs:
         if kind != "?" and path in ghosts:
             ok.append((kind, path, GHOST_REASON))
+            continue
+        if ld_so_conf_ok and kind == "Mod" and path == LD_SO_CONF:
+            ok.append((kind, path, LD_SO_CONF_REASON))
             continue
         for glob, kinds, reason in table:
             if fnmatch.fnmatchcase(path, glob) and (kinds is None
@@ -193,25 +254,46 @@ def passwd_problems(users, groups):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     cmd = argv[0] if argv else ""
-    if cmd == "nevra-diff" and len(argv) == 2:
+    if cmd == "nevra-diff" and (len(argv) == 2 or argv[2:3] == ["--exclude"]):
         entries = manifest.read_manifest(argv[1])
-        missing, extra = nevra_diff(entries, sys.stdin.read())
+        exclude = set(argv[3:])
+        missing, extra = nevra_diff(entries, sys.stdin.read(), exclude)
         print("manifest %d, missing %d, extra %d"
               % (len(entries), len(missing), len(extra)))
+        if exclude:
+            print("excluded %d source-built name(s) from the missing list: %s"
+                  % (len(exclude), " ".join(sorted(exclude))))
         for m in missing:
             print("missing %s" % m)
         for e in extra:
             print("extra   %s" % e)
         return 1 if missing or extra else 0
+    if cmd == "source-built" and len(argv) == 2:
+        return 0 if source_built_installed(sys.stdin.read(), argv[1]) else 1
+    if cmd == "require-source-built" and len(argv) >= 2:
+        missing = missing_source_built(sys.stdin.read(), argv[1:])
+        for n in missing:
+            sys.stderr.write("source-built %s is not installed as a "
+                             "non-capsule trove\n" % n)
+        return 1 if missing else 0
     if cmd == "count" and len(argv) == 3:
         want = len(manifest.read_manifest(argv[1])) + int(argv[2])
         have = count_troves(sys.stdin.read())
         print("troves %d, expected %d" % (have, want))
         return 0 if have == want else 1
-    if cmd == "verify-classify" and len(argv) == 2:
+    if cmd == "verify-classify" and len(argv) in (2, 5):
+        ld_ok = False
+        if len(argv) == 5:
+            if argv[2] != "--ld-so-conf":
+                sys.stderr.write(__doc__)
+                return 2
+            with open(argv[3], encoding="utf-8") as sh, \
+                    open(argv[4], encoding="utf-8") as ac:
+                ld_ok = ld_so_conf_ok(sh.read(), ac.read())
         with open(argv[1], encoding="utf-8", errors="surrogateescape") as fh:
             ghosts = parse_ghosts(fh.read())
-        ok, bad = classify_verify(parse_verify(sys.stdin.read()), ghosts)
+        ok, bad = classify_verify(parse_verify(sys.stdin.read()), ghosts,
+                                  ld_so_conf_ok=ld_ok)
         print("verify differences: %d accepted, %d unexplained"
               % (len(ok), len(bad)))
         # one line per reason, not one per path: there are tens of thousands

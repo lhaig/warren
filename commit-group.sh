@@ -52,13 +52,40 @@ conary_version=$(python3 "$STATE" conary "$REPO_LABEL" ${head_version:+"$head_ve
 if [ "$conary_version" != "$head_version" ]; then
     echo "commit-group: WARNING: conary on the label is $conary_version, the checkout at $SRC is ${head_version:-unknown}; the group pins the label's" >&2
 fi
-version=$(python3 "$STATE" version "$MANIFEST" "$conary_version" "$REPO_LABEL")
+# Source-built members (source-built.txt, build-source.sh): same name and upstream
+# version as the capsule, so the group pins the full version of the build that
+# is not a capsule, which also changes the digest.  No source build on the
+# label in local mode (the source stage is skipped there): the capsule stays;
+# in hosted mode that is an error, and so is a failed query.
+pins=()
+while read -r sname; do
+    upstream=$(python3 "$STATE" upstream "$MANIFEST" "$sname" 2> /dev/null) || continue
+    qrc=0
+    repo_conary rq "$sname" --troves --all-versions --install-label "$REPO_LABEL" \
+        > "$BOOT/rq-source-$sname.txt" 2> "$BOOT/rq-source-$sname.err" || qrc=$?
+    case $(python3 "$HERE/source_state.py" query-status "$qrc" "$BOOT/rq-source-$sname.err") in
+    ok) ;;
+    notfound) : > "$BOOT/rq-source-$sname.txt" ;;
+    *)
+        cat "$BOOT/rq-source-$sname.err" >&2
+        echo "commit-group: the query for $sname on $REPO_LABEL failed (exit $qrc); not pinning the capsule instead" >&2
+        exit 1 ;;
+    esac
+    full=$(python3 "$HERE/source_state.py" version "$sname" "$upstream" "$BOOT/rq-source-$sname.txt")
+    # hosted: the source stage has run, so the build must be there
+    python3 "$HERE/source_state.py" require-build "$REPO_MODE" "$sname" "$full" || exit 1
+    if [ -n "$full" ]; then
+        pins+=(--source "$sname=$full")
+        echo "commit-group: $sname is source-built: $full"
+    fi
+done < <(python3 "$HERE/source_state.py" names "$HERE/source-built.txt")
+version=$(python3 "$STATE" ${pins[@]+"${pins[@]}"} version "$MANIFEST" "$conary_version" "$REPO_LABEL")
 echo "commit-group: $GROUP $version (conary $conary_version)"
 
 # the cooked group's members against the manifest; prints the count line
 verify_group() {
     repo_conary rq "$GROUP=$REPO_LABEL" --troves > "$BOOT/rq-group-troves.txt" &&
-        python3 "$STATE" verify "$MANIFEST" "$conary_version" \
+        python3 "$STATE" ${pins[@]+"${pins[@]}"} verify "$MANIFEST" "$conary_version" \
             < "$BOOT/rq-group-troves.txt"
 }
 
@@ -75,7 +102,7 @@ dir=$BOOT/checkouts/$GROUP
 # every step is chained with && / || return: the caller runs it in an `if`
 do_one() {
     mkdir -p "$OUT" || return 1
-    python3 "$STATE" render "$MANIFEST" "$conary_version" "$REPO_LABEL" \
+    python3 "$STATE" ${pins[@]+"${pins[@]}"} render "$MANIFEST" "$conary_version" "$REPO_LABEL" \
         > "$OUT/$GROUP.recipe.part" &&
         mv "$OUT/$GROUP.recipe.part" "$OUT/$GROUP.recipe" || return 1
     rm -rf "$dir"

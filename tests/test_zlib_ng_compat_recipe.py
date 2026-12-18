@@ -76,3 +76,38 @@ def test_checksum_is_checked_before_extraction(text):
 
 def test_libdir_follows_the_macro(text):
     assert "-DCMAKE_INSTALL_LIBDIR=%(libdir)s" in text
+
+
+# ---- build requirements (6.9) -------------------------------------------------
+# Real buildRequires, resolvable from localhost@bootstrap:fc45 (runtime
+# capsules) and :fc45-devel (toolchain and cmake capsules).  The capsules'
+# components are :rpm, so the names are package names.
+
+def test_clearbuildreqs_only_drops_the_defaults_for_the_explicit_list(text):
+    # as rmake_test/e2e/hello.recipe: the default requirements name :runtime
+    # components, which the capsules do not have (they are :rpm); the list
+    # right below replaces them
+    lines = [l.strip() for l in text.splitlines()]
+    assert lines.count("clearBuildReqs()") == 1
+    assert lines.index("clearBuildReqs()") < lines.index("buildRequires = [")
+
+
+def attr_names(text):
+    tree = ast.parse(text)
+    cls = [n for n in tree.body if isinstance(n, ast.ClassDef)][0]
+    return attr(cls, "buildRequires")
+
+
+def test_build_requires_names_the_toolchain_and_cmake(text):
+    reqs = attr_names(text)
+    assert isinstance(reqs, list) and len(reqs) == len(set(reqs))
+    need = {"cmake", "gcc", "glibc-devel", "make", "binutils", "conary",
+            "conary-policy", "coreutils", "tar", "gzip", "sed", "grep", "bash",
+            "filesystem"}
+    assert need <= set(reqs), sorted(need - set(reqs))
+    # package names only: a component (name:rpm) is not resolvable here
+    assert not [r for r in reqs if ":" in r]
+
+
+def test_the_comment_about_the_missing_toolchain_is_gone(text):
+    assert "has no compiler" not in text

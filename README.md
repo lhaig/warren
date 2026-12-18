@@ -73,6 +73,7 @@ To use the repository server in a VM instead:
 | `recipes` | writes one Conary recipe per RPM |
 | `repo` | commits and builds every recipe into the repository |
 | `conary` | builds Conary from the sibling checkout |
+| `source` | builds zlib-ng-compat from source with rMake (hosted repository only) |
 | `group` | builds `group-bootstrap` with dependency checks on |
 | `root` | installs the group into an empty root and checks it |
 | `image` | makes a bootable GPT disk image |

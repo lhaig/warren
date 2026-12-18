@@ -12,7 +12,8 @@
 # Runs `conary update group-bootstrap=LABEL --root ROOT` with dependency
 # checking on (no --no-deps, no --resolve), then the checks of root_checks.py:
 #   1. conary query --root lists manifest lines + 2 troves
-#   2. rpm --root -qa NEVRAs equal the manifest's
+#   2. rpm --root -qa NEVRAs equal the manifest's (source-built packages,
+#      source-built.txt, installed as non-capsule troves, have no rpm entry)
 #   3. conary verify --all --root: no difference except rpm %ghost files and
 #      the accepted ones (root_checks.py ACCEPTED, each with its reason)
 #   4. /etc/passwd and /etc/group hold root, sshd and the systemd-* users
@@ -96,13 +97,48 @@ c1() {
     repo_conary query --root "$ROOT" > "$BOOT/logs/ir-query.txt" &&
         python3 "$CHECKS" count "$MANIFEST" 2 < "$BOOT/logs/ir-query.txt"
 }
+# The names of source-built.txt that the root holds as ordinary troves (no :rpm
+# component) have no rpm database entry; this is read from the root, not from a
+# mode, so a root with the capsule is checked in full.
+source_built_names() {
+    local n
+    while read -r n; do
+        [ -n "$n" ] || continue
+        repo_conary query "$n" --troves --root "$ROOT" 2> /dev/null |
+            python3 "$CHECKS" source-built "$n" && echo "$n"
+    done < <(python3 "$HERE/source_state.py" names "$HERE/source-built.txt")
+    return 0
+}
 c2() {
+    local excl want
+    excl=$(source_built_names) || return 1
+    # hosted: the source stage ran, so every name of source-built.txt must be
+    # installed as a build from source, not as the Fedora capsule
+    if [ "$REPO_MODE" = hosted ]; then
+        mapfile -t want < <(python3 "$HERE/source_state.py" names "$HERE/source-built.txt")
+        python3 "$CHECKS" require-source-built "${want[@]}" <<< "$excl" || return 1
+    fi
     rpm --root "$ROOT" -qa --qf '%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\n' \
         > "$BOOT/logs/ir-rpmqa.txt" &&
-        python3 "$CHECKS" nevra-diff "$MANIFEST" < "$BOOT/logs/ir-rpmqa.txt"
+        python3 "$CHECKS" nevra-diff "$MANIFEST" ${excl:+--exclude $excl} < "$BOOT/logs/ir-rpmqa.txt"
+}
+# The shipped /etc/ld.so.conf of glibc, from the rpm of the work directory
+shipped_ld_so_conf() {
+    local rpms=("$WORK"/rpms/glibc-[0-9]*.rpm)
+    [ "${#rpms[@]}" -eq 1 ] && [ -f "${rpms[0]}" ] || return 1
+    rpm2cpio "${rpms[0]}" | cpio -i --to-stdout ./etc/ld.so.conf 2> /dev/null
 }
 c3() {
-    local vrc=0
+    local vrc=0 ldopt=()
+    # /etc/ld.so.conf is explained only for a root with a source-built trove
+    # and the file equal to the shipped one plus the /usr/lib64 line
+    if [ -n "$(source_built_names)" ]; then
+        shipped_ld_so_conf > "$BOOT/logs/ir-ld.so.conf.shipped" || {
+            echo "cannot read glibc's shipped /etc/ld.so.conf from $WORK/rpms" >&2
+            return 1
+        }
+        ldopt=(--ld-so-conf "$BOOT/logs/ir-ld.so.conf.shipped" "$ROOT/etc/ld.so.conf")
+    fi
     # stdout is the list of differences; the warnings go to stderr
     repo_conary verify --all --root "$ROOT" > "$BOOT/logs/ir-verify.txt" \
         2> "$BOOT/logs/ir-verify.err" || vrc=$?
@@ -112,7 +148,7 @@ c3() {
     rpm --root "$ROOT" -qa --qf '[%{FILEFLAGS:fflags}\t%{FILENAMES}\n]' \
         > "$BOOT/logs/ir-ghosts.txt" &&
         python3 "$CHECKS" verify-classify "$BOOT/logs/ir-ghosts.txt" \
-            < "$BOOT/logs/ir-verify.txt"
+            ${ldopt[@]+"${ldopt[@]}"} < "$BOOT/logs/ir-verify.txt"
 }
 c4() { python3 "$CHECKS" passwd-check "$ROOT"; }
 c5() {

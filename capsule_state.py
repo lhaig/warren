@@ -6,7 +6,8 @@ Input is the output of ``conary rq --labels`` on the bootstrap label (one
 ``-buildcount`` marks a binary, ``name:source`` a source trove; components
 are not listed by rq and are ignored here).
 
-  capsule_state.py plan   MANIFEST LABEL < rq   -> name<TAB>version<TAB>action
+  capsule_state.py plan   MANIFEST LABEL [--files RQLS] [--source-built FILE]
+                          < rq                  -> name<TAB>version<TAB>action
   capsule_state.py verify MANIFEST LABEL [EXTRA...] < rq
                                                 -> count; exit 1 on a mismatch
                                                    (EXTRA: non-capsule troves)
@@ -21,6 +22,20 @@ Actions (the manifest's mapped Conary version is the one wanted):
   resync  a :source exists at another version: check it out, replace the
           files, commit, then cook
   full    neither exists: newpkg, add, commit, cook
+
+The Conary version holds the upstream version only, so a Fedora release bump
+(glibc 2.44-2 -> 2.44-3) does not change it.  ``--files`` takes the output of
+``conary rq --ls`` (the files of the latest :source of every package): the
+top-level ``NAME-VERSION-RELEASE.ARCH.rpm`` names tell which rpm a :source
+holds, and one that differs from the manifest's means resync.  A binary older
+than its :source (the run stopped between the commit and the cook) means
+cook.  Names of ``--source-built`` (source-built.txt) are built from source on
+that version and are never resynced over the source build; a :source with no
+rpm file is not compared either.  When the manifest's version of such a name
+no longer matches the source build the action is ``hold``: commit-capsules.sh
+stops and says to update the recipe and run the source stage.  (A source-built
+name that has only its capsule on the label, as in --repo local, is planned
+like any other.)
 """
 import collections
 import re
@@ -28,6 +43,7 @@ import sys
 
 import capsules
 import manifest
+import source_state
 
 # Troves on the label that are not capsules: conary (commit-conary.sh) and the
 # group (commit-group.sh).  verify neither counts nor reports them.
@@ -63,10 +79,15 @@ def parse_rq(text, label):
     return dict(binaries), dict(sources)
 
 
-def decide(name, version, binaries, sources):
-    if version in binaries.get(name, ()):
-        return "skip"
+def decide(name, version, binaries, sources, stale_source=False,
+           stale_binary=False):
+    """stale_source: the :source holds another rpm than the wanted one;
+    stale_binary: the binary at version was cooked from an older :source."""
     src = sources.get(name, ())
+    if stale_source and src:
+        return "resync"
+    if version in binaries.get(name, ()):
+        return "cook" if stale_binary else "skip"
     if version in src:
         return "cook"
     if src:
@@ -74,11 +95,61 @@ def decide(name, version, binaries, sources):
     return "full"
 
 
-def plan(entries, rq_text, label):
+RPM_FILE_RE = re.compile(r"^(?P<name>[^/\s]+)-(?P<ver>[^-/\s]+)-(?P<rel>[^-/\s]+)"
+                         r"\.(?P<arch>[A-Za-z0-9_]+)\.rpm$")
+
+
+def parse_rpm_files(text):
+    """name -> {rpm file names}: the top-level rpm files of ``rq --ls``."""
+    found = collections.defaultdict(set)
+    for line in text.splitlines():
+        m = RPM_FILE_RE.match(line.strip()) if not line.startswith("/") else None
+        if m:
+            found[m.group("name")].add(line.strip())
+    return dict(found)
+
+
+def source_counts(text, label):
+    """(name, kind) -> source count of the newest version: the 2 of 1.0-2-1."""
+    counts = {}
+    for line in text.splitlines():
+        m = LINE_RE.match(line) if line.strip() else None
+        if not m or m.group("label") != label or ":" in m.group("name").replace(
+                ":source", ""):
+            continue
+        parts = m.group("ver").split("-")
+        kind = "source" if m.group("name").endswith(":source") else "binary"
+        name = m.group("name").replace(":source", "")
+        key = (name, kind, parts[0])
+        counts[key] = max(counts.get(key, 0), int(parts[1]))
+    return counts
+
+
+def plan(entries, rq_text, label, files_text=None, source_built=()):
     binaries, sources = parse_rq(rq_text, label)
-    return [(e.name, capsules.conary_version(e.version),
-             decide(e.name, capsules.conary_version(e.version),
-                    binaries, sources)) for e in entries]
+    counts = source_counts(rq_text, label)
+    present = parse_rpm_files(files_text) if files_text else {}
+    out = []
+    for e in entries:
+        version = capsules.conary_version(e.version)
+        if e.name in source_built and sources.get(e.name):
+            if version in binaries.get(e.name, ()):
+                out.append((e.name, version, "skip"))
+                continue
+            if files_text is None or e.name not in present:
+                # the label holds a source build (its :source has no rpm):
+                # a new upstream version is the recipe's to follow, never a
+                # capsule committed over it
+                out.append((e.name, version, "hold"))
+                continue
+        stale_source = (e.name in present
+                        and manifest.filename(e) not in present[e.name])
+        bsrc = counts.get((e.name, "binary", version), 0)
+        ssrc = counts.get((e.name, "source", version), 0)
+        out.append((e.name, version,
+                    decide(e.name, version, binaries, sources, stale_source,
+                           bool(ssrc and bsrc < ssrc))))
+    return out
 
 
 def verify(entries, rq_text, label, extra=()):
@@ -137,14 +208,28 @@ def main(argv):
                              key=lambda kv: (-kv[1], kv[0])):
             print("%7d  %s" % (n, cls))
         return 0
-    if (len(argv) < 3 or argv[0] not in ("plan", "verify")
-            or (argv[0] == "plan" and len(argv) != 3)):
+    if len(argv) < 3 or argv[0] not in ("plan", "verify"):
         sys.stderr.write(__doc__)
         return 2
+    files_text, source_built = None, ()
+    if argv[0] == "plan":
+        rest = argv[3:]
+        if len(rest) % 2 or any(o not in ("--files", "--source-built")
+                                for o in rest[::2]):
+            sys.stderr.write(__doc__)
+            return 2
+        for opt, path in zip(rest[::2], rest[1::2]):
+            with open(path) as fh:
+                if opt == "--files":
+                    files_text = fh.read()
+                else:
+                    source_built = frozenset(
+                        source_state.read_names(fh.read()))
     entries = manifest.read_manifest(argv[1])
     text = sys.stdin.read()
     if argv[0] == "plan":
-        for name, version, action in plan(entries, text, argv[2]):
+        for name, version, action in plan(entries, text, argv[2], files_text,
+                                          source_built):
             print("%s\t%s\t%s" % (name, version, action))
         return 0
     count, problems = verify(entries, text, argv[2],

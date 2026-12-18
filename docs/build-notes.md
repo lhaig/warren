@@ -52,6 +52,8 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
 - `commit-group.sh WORKDIR`, `group_state.py`: the generated `group-bootstrap` group (below).
 - `boot-vm.sh qemu|lima IMAGE`, `boot_check.py`: boot the image and check the selftest line, on the macOS host (below).
 - `repo-vm.sh up|status|deploy|down|destroy`, `lib/repo-vm-guest.sh`: the hosted Conary repository in a Lima VM, on the macOS host (below).
+- `build-source.sh WORKDIR`, `commit-source.sh`, `lib/rmake.sh`, `source_state.py`, `source-built.txt`: the `source` stage, zlib-ng-compat built from source by rMake (below).
+- `commit-devel.sh WORKDIR`, `devel/manifest-devel.tsv`: the toolchain and cmake capsules on `localhost@bootstrap:fc45-devel` (below).
 - `run-proof.sh`: the whole proof in one command, on the macOS host (below).
 - `tests/`: pytest tests (`-m "not slow"` skips the ones that start a server).
 
@@ -789,7 +791,7 @@ boot-vm.sh make-image.sh` on the host.
 
 Runs on the macOS host (bash 3.2 is enough), from this directory:
 
-    ./run-proof.sh                      # the nine stages, in order
+    ./run-proof.sh                      # the ten stages, in order
     ./run-proof.sh --clean              # reset the generated artefacts first
     ./run-proof.sh --from image         # image and both boots
     ./run-proof.sh --only group
@@ -1008,8 +1010,8 @@ Exit: 0 ok, 1 failure, 2 usage, 3 status unhealthy, 4 destroy not confirmed.
 `recipes/zlib-ng-compat/zlib-ng-compat.recipe` builds zlib-ng 2.3.3 (the
 version of Fedora 45's `zlib-ng-compat-2.3.3-6.fc45`) from the upstream release
 tarball in zlib compatibility mode. The trove name is the capsule's, so
-`conary update` replaces the capsule by name. Committing it and the rMake
-build are separate steps; nothing here commits to the repository.
+`conary update` replaces the capsule by name. The `source` stage of
+`run-proof.sh` commits it and builds it with rMake (next section).
 
 Conary's source actions have no SHA-256 keyword, so the recipe pins the hash
 and checks it with `sha256sum -c` before extracting; a changed digit fails the
@@ -1041,3 +1043,89 @@ components. `tests/fixtures/zlib-ng-compat-{capsule,source}.deps` are the saved
 `:debuginfo` and `:supdoc` files, the cmake package files and the development
 `libz.so` soname). The `libz.so.1` and `libz.so.1.3.1.zlib-ng` sonames, with
 every `ZLIB_1.2.x` symbol version, and their file paths are identical.
+
+## The source stage: zlib-ng-compat built by rMake (build-source.sh)
+
+`run-proof.sh` stage 5, `source`, runs `build-source.sh WORKDIR` in the rMake
+container (`devenv/run-rmake --root`, `RMAKE_DEVENV`): it commits
+`recipes/zlib-ng-compat` to `localhost@bootstrap:fc45`, builds it with a
+single-host rMake in a chroot and commits the binary. `group-bootstrap` then
+carries the source build, and the installed root and the image hold it as an
+ordinary trove, not a capsule.
+
+**Modes.** `--repo hosted` only. In `--repo local` mode the script logs
+`source: --repo local builds no source packages; group-bootstrap keeps the
+zlib-ng-compat capsule` and exits 0: single-host rMake is proven only against
+the hosted repository (TLS, proxy, nodes), so the local proof stays the capsule
+baseline.
+
+**Steps** (per name in `source-built.txt`):
+
+1. `commit-source.sh recipe-state` compares the tracked recipe with the
+   `:source` on the label (a checkout as the owner of `/build`; Conary does not
+   cook as root). Unchanged recipe plus a binary built from the latest source
+   that has no `:rpm` component: log `skip: zlib-ng-compat=2.3.3 already built
+   from 2.3.3-2 (2.3.3-2-1)`, build nothing, exit 0 without starting rMake.
+2. Otherwise rMake starts (server and one node as root, `lib/rmake.sh`). Whenever the
+   recipe state is `commit` (the tracked recipe differs from the label's, not
+   only a recipe new to the label) it is first built from the recipe file in a
+   dry run, which uses only rMake's internal repository: a source count on the
+   label cannot be removed, so a recipe that does not build must not reach it.
+3. The recipe is committed as the next count of the existing `:source` (the
+   capsule's rpm and capsule recipe are `cvc remove`d; the first commit makes
+   2.3.3-2). The tarball is fetched at commit time, outside the chroot, and the
+   recipe checks its pinned SHA-256 before extracting.
+4. `rmake build zlib-ng-compat=localhost@bootstrap:fc45`, `rmake commit`. The
+   label must then hold a binary built from that source.
+5. The repository password must be in none of rMake's logs, files or databases.
+
+**Build requirements** come from `localhost@bootstrap:fc45` (runtime capsules),
+`localhost@bootstrap:fc45-devel` (gcc, make, binutils, glibc-devel, cmake and
+what they need; `commit-devel.sh`, pinned in `devel/manifest-devel.tsv`) and
+`localhost@rmake:support` (conary and conary-policy, which the cook in the
+chroot needs). The last label is created by rMake's end-to-end test
+(`E2E_REPO=hosted`, `rmake_test/e2e/prep-hosted.sh`), not by Warren; the script
+stops with a message when it is missing. The capsules' components are `:rpm`,
+so the recipe names packages, not components. TLS is verified against
+`work/repo-vm/ca.crt` everywhere; there is no switch to turn it off. The
+password goes only into 0600 files in a scratch directory of the container.
+
+**The group.** The source build has the capsule's upstream version, so
+`group_state.py --source NAME=FULLVERSION` pins the full version
+(`.../2.3.3-2-1`), which also changes the group's digest so that `commit-group.sh`
+recooks, and `verify` checks the full version of the member.
+`commit-group.sh` finds the pin on the label: the highest binary of that
+upstream version without a `:rpm` component. No such binary, no pin: the capsule
+stays. `install-root.sh` check 2 (rpm -qa equals the manifest) leaves out the
+names of `source-built.txt` that the root holds as ordinary troves; it reads that
+from the root. Checks 1 and 5 count packages (manifest lines + 2) and are
+unchanged.
+
+**Capsule dependencies.** No capsule of the set requires `zlib` or
+`zlib-ng-compat` by name; the `libz.so.1` requirements are sonames, which the
+source build provides with the same symbol versions (`conary rq NAME --deps`
+shows no `rpm: libz` requirement on the label).
+
+**Later Fedora bumps.** If the manifest's zlib-ng-compat upstream version
+changes, `commit-capsules.sh` does not touch the name: `capsule_state.py plan`
+gives it the action `hold` (the label holds a source build whose `:source` has
+no rpm, and the manifest version is not the one built) and the repo stage stops
+with "update recipes/zlib-ng-compat (version and sha256), then run the source
+stage". Update the recipe's version and SHA-256, run the source stage (the
+recipe differs from the label's, so it dry-runs, commits and rebuilds), then
+the repo stage skips the name. A release-only bump of the same upstream version
+is skipped too: the source build stays. A source-built name that has only its
+capsule on the label (`--repo local`) is planned like any other capsule.
+
+## The devel label (commit-devel.sh)
+
+`devel/manifest-devel.tsv` is the one pinned list of the capsules on
+`localhost@bootstrap:fc45-devel`: the toolchain of rMake's end-to-end test (17
+names, `glibc-devel` pinned to 2.44-2 from Koji) and the closure of cmake on top
+of fc45 and the toolchain (`cmake`, `cmake-data`, `cmake-filesystem`,
+`emacs-filesystem`, `jsoncpp`, `libuv`, `rhash`, `vim-filesystem`).
+`commit-devel.sh WORKDIR` (hosted mode, as the owner of `/build`) refuses a name
+that is on fc45, checks every rpm against its sha256 and Fedora's signature before
+the first commit (a capsule on a label cannot be removed), then runs
+`make-capsules.py` and `commit-capsules.sh` and verifies that the label holds
+exactly the manifest. rMake's `prep-hosted-toolchain.sh` is a wrapper around it.

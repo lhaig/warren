@@ -188,6 +188,34 @@ def test_version_bump_resyncs_the_source(tmp_path, tiny_rpms):
 
 
 @pytest.mark.slow
+def test_release_only_bump_resyncs_and_identical_run_skips(tmp_path,
+                                                           tiny_rpms):
+    import shutil
+    import manifest
+    work = make_workdir(tmp_path, tiny_rpms, ["rel-bump", "same"],
+                        release="1")
+    capsules.generate(str(work))
+    boot = tmp_path / "boot"
+    port = free_port()
+    assert run(work, boot, port).returncode == 0
+    assert "0 cooked, 2 skipped" in run(work, boot, port).stdout
+
+    work2 = tmp_path / "work2"
+    work2.mkdir()
+    shutil.copytree(tiny_rpms(["rel-bump"], release="2"), work2 / "rpms")
+    shutil.copy(work / "rpms" / "same-1.0-1.noarch.rpm", work2 / "rpms")
+    manifest.write_manifest(manifest.entries_from_dir(str(work2 / "rpms")),
+                            str(work2 / "manifest.tsv"))
+    capsules.generate(str(work2))
+    second = run(work2, boot, port)
+    assert second.returncode == 0, second.stderr
+    assert "rel-bump=1.0 (resync)" in second.stdout
+    assert "same=1.0" not in second.stdout
+    assert "1 cooked, 1 skipped" in second.stdout
+    assert "0 cooked, 2 skipped" in run(work2, boot, port).stdout
+
+
+@pytest.mark.slow
 def test_cook_failure_after_commit_resumes_with_cook_only(tmp_path,
                                                           tiny_rpms):
     work = make_workdir(tmp_path, tiny_rpms, ["cook-fails"])

@@ -341,3 +341,66 @@ def test_cli_render_version_plan_verify(tmp_path, capsys, monkeypatch):
 
 def test_cli_usage_error():
     assert group_state.main([]) == 2
+
+
+# ---- source-built members (6.9) --------------------------------------------
+# zlib-ng-compat's source build has the upstream version of the capsule, so
+# the group pins the full version: otherwise commit-group would skip and keep
+# the capsule.
+
+SRC = {"zlib-ng-compat": "2.3.1-2-1"}
+
+
+def test_a_source_pin_replaces_the_upstream_version_in_the_add():
+    text = group_state.render_recipe(ENTRIES, CONARY, LABEL, sources=SRC)
+    assert "r.add('zlib-ng-compat', 'localhost@bootstrap:fc45/2.3.1-2-1')" in text
+    assert "r.add('bash', 'localhost@bootstrap:fc45/5.3.15')" in text
+    assert "'localhost@bootstrap:fc45/2.3.1')" not in text
+
+
+def test_the_group_version_changes_with_the_source_build_version():
+    base = group_state.group_version(ENTRIES, CONARY, LABEL)
+    one = group_state.group_version(ENTRIES, CONARY, LABEL, sources=SRC)
+    two = group_state.group_version(ENTRIES, CONARY, LABEL,
+                                    sources={"zlib-ng-compat": "2.3.1-3-1"})
+    assert len({base, one, two}) == 3
+    # no pins: the digest is the one it was before the source stage existed
+    assert group_state.group_version(ENTRIES, CONARY, LABEL, sources={}) == base
+
+
+def test_a_source_pin_for_a_name_not_in_the_manifest_is_refused():
+    with pytest.raises(ValueError):
+        group_state.members(ENTRIES, CONARY, sources={"nope": "1.0-2-1"})
+
+
+@pytest.mark.parametrize("bad", ["2.3.1", "2.3.1-2", "a b-1-1", "2.3.1-x-1",
+                                 "2.3.2-2-1"])
+def test_a_bad_source_pin_is_refused(bad):
+    with pytest.raises(ValueError):
+        group_state.members(ENTRIES, CONARY, sources={"zlib-ng-compat": bad})
+
+
+def test_verify_checks_the_full_version_of_a_source_built_member():
+    ok = troves(entries=ENTRIES).replace("zlib-ng-compat=2.3.1-1-1",
+                                         "zlib-ng-compat=2.3.1-2-1")
+    assert group_state.verify(ENTRIES, CONARY, ok, sources=SRC)[1] == []
+    # the capsule (count 1) passes the upstream check but not the source one
+    assert group_state.verify(ENTRIES, CONARY, troves(), sources=SRC)[1] == [
+        "version: zlib-ng-compat has ['2.3.1-1-1'], wanted 2.3.1-2-1"]
+    assert group_state.verify(ENTRIES, CONARY, troves())[1] == []
+
+
+def test_cli_source_option_pins_render_version_and_verify(tmp_path, capsys,
+                                                         monkeypatch):
+    m = write(tmp_path)
+    assert group_state.main(["--source", "zlib-ng-compat=2.3.1-2-1",
+                             "render", m, CONARY]) == 0
+    assert "2.3.1-2-1" in capsys.readouterr().out
+    assert group_state.main(["--source", "zlib-ng-compat=2.3.1-2-1",
+                             "version", m, CONARY]) == 0
+    v = capsys.readouterr().out.strip()
+    assert v == group_state.group_version(ENTRIES, CONARY, LABEL, sources=SRC)
+    monkeypatch.setattr("sys.stdin", io.StringIO(troves(v)))
+    assert group_state.main(["--source", "zlib-ng-compat=2.3.1-2-1",
+                             "verify", m, CONARY]) == 1
+    assert group_state.main(["--source", "bad", "render", m, CONARY]) == 1

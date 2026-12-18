@@ -1,0 +1,216 @@
+#!/bin/bash
+# Build zlib-ng-compat from source with rMake and commit it to the hosted
+# repository, so that group-bootstrap carries the source build and not the
+# Fedora capsule (the "source" stage of run-proof.sh).
+#
+# Usage (as root with CAP_SYS_ADMIN: rMake builds in a chroot):
+#   devenv/run-rmake --root env REPO_MODE=hosted bash /distro/build-source.sh /distro/work
+#
+# REPO_MODE=local (the default) builds nothing: single-host rMake is proven
+# only against the hosted repository, and the local proof stays the capsule
+# baseline.  The script says so and exits 0.
+#
+# Hosted mode, for each package of source-built.txt (zlib-ng-compat):
+#   1. recipes/NAME/NAME.recipe against the NAME:source on localhost@bootstrap:fc45
+#      (commit-source.sh, as the owner of /build: Conary does not cook as root)
+#   2. if the recipe is unchanged and a binary that is not a capsule was built
+#      from the latest source: log "skip", build nothing, exit 0
+#   3. otherwise start rMake (lib/rmake.sh).  Whenever the recipe state is `commit`
+#      (any change to the tracked recipe, not only a recipe new to the label)
+#      it is first built from the recipe file in a dry run (rMake's internal
+#      repository only, nothing is committed): a source count on the label
+#      cannot be taken back.
+#      Then the recipe is committed as the next source count (the tarball is
+#      fetched and its SHA-256 checked by the recipe, outside the chroot), and
+#      `rmake build NAME=LABEL` and `rmake commit` put the binary on the label.
+#   4. the label must now hold a binary built from that source with no :rpm
+#      component; the repository password must not be in rMake's files.
+#
+# Build requirements: capsules on localhost@bootstrap:fc45 and
+# localhost@bootstrap:fc45-devel (commit-devel.sh), and conary and conary-policy
+# on localhost@rmake:support, which rMake's end-to-end test creates
+# (rmake_test/e2e/prep-hosted.sh).  Without them the script stops and says so.
+# The repository is reached over verified TLS (CA work/repo-vm/ca.crt); there is
+# no switch to turn verification off.  The admin password is read from
+# work/repo-vm/admin-password into 0600 files in a scratch directory of the
+# container, never into argv or a log.
+#
+# Environment: REPO_MODE, REPO_URL, DISTRO (/distro), RMAKE_SRC (/rmake),
+# SRC (/src), POLICY (/policy), RMAKE_BUILD_TIMEOUT (seconds, default 1800).
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO_MODE=${REPO_MODE:-local}
+case $REPO_MODE in
+local | hosted) ;;
+*) echo "build-source: REPO_MODE must be local or hosted, not '$REPO_MODE'" >&2; exit 2 ;;
+esac
+[ $# -eq 1 ] || { echo "usage: $0 WORKDIR" >&2; exit 2; }
+[ -d "$1" ] || { echo "no directory $1" >&2; exit 2; }
+
+if [ "$(python3 "$HERE/source_state.py" mode "$REPO_MODE")" = skip ]; then
+    echo "source: --repo local builds no source packages; group-bootstrap keeps the zlib-ng-compat capsule"
+    exit 0
+fi
+
+die() { echo "build-source: $*" >&2; exit 1; }
+log() { echo "source: $*"; }
+
+export DISTRO=${DISTRO:-/distro}
+RMAKE_SRC=${RMAKE_SRC:-/rmake}
+SRC=${SRC:-/src}
+POLICY=${POLICY:-${CONARY_POLICY_PATH:-/policy}}
+REPO_URL=${REPO_URL:-https://host.docker.internal:8443/conary/}
+REPO_CA=${REPO_CA:-$DISTRO/work/repo-vm/ca.crt}
+REPO_PWFILE=${REPO_PWFILE:-$DISTRO/work/repo-vm/admin-password}
+REPO_ARCH=aarch64
+LABEL=localhost@bootstrap:fc45
+DEVEL_LABEL=localhost@bootstrap:fc45-devel
+SUPPORT_LABEL=localhost@rmake:support
+BUILD_TIMEOUT=${RMAKE_BUILD_TIMEOUT:-1800}
+
+[ "$(id -u)" = 0 ] || die "run as root (devenv/run-rmake --root)"
+capeff=$(awk '/^CapEff:/ {print $2}' /proc/self/status)
+[ $(( (0x$capeff >> 21) & 1 )) = 1 ] || die "CAP_SYS_ADMIN is missing (use devenv/run-rmake)"
+[ -d "$RMAKE_SRC/rmake" ] || die "$RMAKE_SRC (the rMake checkout) is not mounted"
+for f in "$REPO_CA" "$REPO_PWFILE"; do
+    [ -s "$f" ] || die "$f is missing or empty; on the host run repo-vm.sh up"
+done
+getent passwd rmake rmake-chroot > /dev/null || die "users rmake and rmake-chroot are missing from the image"
+
+# Conary refuses to cook as root: the repository side runs as the owner of /build
+owner=$(stat -c %u:%g /build)
+[ "${owner%%:*}" != 0 ] || die "/build is owned by root; chown it to the invoking user"
+
+SCRATCH=$(mktemp -d /tmp/build-source.XXXXXX)
+chmod 0755 "$SCRATCH"
+BOOT=$SCRATCH/boot
+mkdir -p "$BOOT"
+chown "$owner" "$BOOT"
+chmod 0700 "$BOOT"
+mkdir "$SCRATCH/rmake" && chmod 0700 "$SCRATCH/rmake"
+# shellcheck source=lib/rmake.sh
+. "$HERE/lib/rmake.sh"
+cleanup() {
+    local rc=$?
+    set +e
+    rmake_stop
+    rm -rf "$SCRATCH"
+    exit $rc
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+export PYTHONPATH=$SRC:$RMAKE_SRC PYTHONDONTWRITEBYTECODE=1
+# as_owner CMD...: as the owner, with the hosted repository's settings
+as_owner() {
+    setpriv --reuid "${owner%%:*}" --regid "${owner##*:}" --clear-groups \
+        env HOME=/tmp BOOT="$BOOT" REPO_MODE=hosted REPO_URL="$REPO_URL" \
+        REPO_CA="$REPO_CA" REPO_PWFILE="$REPO_PWFILE" REPO_LABEL="$LABEL" \
+        SRC="$SRC" POLICY="$POLICY" PYTHONPATH="$SRC" "$@"
+}
+csrc() { as_owner bash "$HERE/commit-source.sh" "$@"; }
+
+mapfile -t names < <(python3 "$HERE/source_state.py" names "$HERE/source-built.txt")
+[ "${#names[@]}" -gt 0 ] || die "source-built.txt lists no package"
+
+# the build requirements that are not on the two bootstrap labels
+csrc rq conary conary-policy --install-label "$SUPPORT_LABEL" > "$SCRATCH/support.txt" 2> "$SCRATCH/support.err" || true
+for p in conary conary-policy; do
+    grep -q "^$p=" "$SCRATCH/support.txt" ||
+        die "$p is not on $SUPPORT_LABEL, which the chroot needs to cook; it is created by rMake's end-to-end test (E2E_REPO=hosted, rmake_test/e2e/prep-hosted.sh)"
+done
+
+total_start=$SECONDS
+started=
+start_rmake() {
+    [ -z "$started" ] || return 0
+    rmake_prepare
+    rmake_write_config "$LABEL" "$SUPPORT_LABEL $LABEL $DEVEL_LABEL"
+    rmake_start || { rmake_dump_logs; die "rMake did not start"; }
+    started=1
+}
+
+# wait_job JOB: poll until the job is Built, fail with the log otherwise
+wait_job() {
+    RMAKE_TIMEOUT=$BUILD_TIMEOUT rmake poll "$1" > "$SCRATCH/poll.out" 2>&1 || {
+        tail -n 60 "$SCRATCH/poll.out" >&2
+        rmake query "$1" --troves --info --logs --tracebacks 2>&1 | tail -n 80 >&2 || true
+        rmake_dump_logs
+        die "job $1 did not build"
+    }
+    local state
+    state=$(rmake query "$1" --info | tr -s ' ' | head -n 1)
+    [[ $state =~ State:\ +Built ]] || die "job $1 is not Built ($state)"
+}
+job_of() { grep -oE 'Job [0-9]+|job [0-9]+|^[0-9]+$' "$1" | grep -oE '[0-9]+' | tail -n 1; }
+
+built_any=
+for name in "${names[@]}"; do
+    recipe=$HERE/recipes/$name/$name.recipe
+    [ -f "$recipe" ] || die "no recipe $recipe"
+    state=$(csrc recipe-state "$name") || die "cannot compare the recipe of $name with the label"
+    if [ "$state" = unchanged ]; then
+        log "$name: recipe unchanged on $LABEL"
+        decision=$(csrc decision "$name") || die "cannot read $name from $LABEL"
+        if [ "${decision%%$'\t'*}" = skip ]; then
+            log "skip: ${decision#*$'\t'}"
+            continue
+        fi
+        log "$name: ${decision#*$'\t'}"
+    else
+        log "$name: the recipe differs from the label's, to be committed"
+    fi
+    start_rmake
+    if [ "$state" = commit ]; then
+        # the dry run: the recipe file is built in rMake's internal repository
+        # only (the tarball is fetched here, outside the chroot); nothing is
+        # committed, so a recipe that does not build costs no source count
+        log "$name: dry run, rmake build of the recipe file (nothing is committed)"
+        cp "$recipe" "$SCRATCH/rmake/$name.recipe"
+        dstart=$SECONDS
+        RMAKE_CWD=$SCRATCH/rmake rmake build --no-watch "$name.recipe" > "$SCRATCH/dry.out" 2>&1 ||
+            { cat "$SCRATCH/dry.out" >&2; rmake_dump_logs; die "rmake build of $name.recipe failed"; }
+        djob=$(job_of "$SCRATCH/dry.out")
+        [ -n "$djob" ] || die "no job id in the build output of the dry run"
+        wait_job "$djob"
+        log "$name: dry run built (job $djob, $((SECONDS - dstart))s); committing the source"
+        csrc commit "$name" || die "committing the source of $name failed"
+    fi
+    decision=$(csrc decision "$name") || die "cannot read $name from $LABEL"
+    [ "${decision%%$'\t'*}" = build ] || die "$name: expected a source without a binary, got: $decision"
+    csrc rq "$name:source" --all-versions --install-label "$LABEL" | sed "s/^/source: label: /"
+
+    log "$name: rmake build $name=$LABEL"
+    bstart=$SECONDS
+    rmake build --no-watch "$name=$LABEL" > "$SCRATCH/build.out" 2>&1 ||
+        { cat "$SCRATCH/build.out" >&2; rmake_dump_logs; die "rmake build $name failed"; }
+    job=$(job_of "$SCRATCH/build.out")
+    [ -n "$job" ] || die "no job id in the build output"
+    wait_job "$job"
+    build_secs=$((SECONDS - bstart))
+    log "$name: built (job $job) in ${build_secs}s"
+    # the troves of the chroot, by label: where the build requirements came from
+    sed -n 's|^ *[A-Za-z0-9_.+-]*\(:[a-z]*\)\{0,1\}=\(localhost@[A-Za-z0-9._-]*:[A-Za-z0-9._-]*\)/.*|\2|p' "$SCRATCH/poll.out" |
+        sort | uniq -c | sed 's/^ */source: buildreqs from /; s/ \(localhost@\)/ \1/'
+    grep -q 'Creating chroot' /var/log/rmake/rmake-node.log || die "the job was Built but no chroot was created"
+    rmake commit "$job" -m "$name: build from source" > "$SCRATCH/commit.out" 2>&1 ||
+        { cat "$SCRATCH/commit.out" >&2; die "rmake commit of job $job failed"; }
+    sed 's/^/source: commit: /' "$SCRATCH/commit.out"
+    log "$name: committed; rmake build time ${build_secs}s"
+    built_any=1
+
+    # the label now holds a binary built from this source, and not a capsule
+    decision=$(csrc decision "$name") || die "cannot read $name from $LABEL"
+    [ "${decision%%$'\t'*}" = skip ] || die "$name: the label holds no binary built from the latest source: $decision"
+    log "$name: ${decision#*$'\t'}"
+    csrc rq "$name" --troves --install-label "$LABEL" | sed "s/^/source: label: /"
+done
+
+if [ -n "$built_any" ]; then
+    n=$(rmake_scan_secret)
+    log "repository password found in rMake's logs, files and job database: $n"
+    [ "$n" = 0 ] || die "the repository password is in rMake's files"
+fi
+log "done in $((SECONDS - total_start))s"

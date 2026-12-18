@@ -8,7 +8,8 @@
 # repository, its config and the per-package logs are under $BOOT
 # (default /build/bootstrap, see lib/repo.sh and docs/build-notes.md).  Per capsule, in
 # manifest order: skip it if the binary trove name=version is already on the
-# label; cook only if its :source is already committed; otherwise check it
+# label and its source holds the manifest's rpm (a Fedora release-only bump
+# makes it stale: resync); cook only if its :source is already committed; otherwise check it
 # out in a scratch directory under $BOOT/checkouts, add the recipe and the
 # rpm, commit, cook.  Stops at the first failure with
 # "FAILED <name>, log <path>" and a non-zero exit; a rerun resumes.  The
@@ -38,8 +39,22 @@ repo_start
 # one batch query for the whole run, not one round trip per capsule
 RQ=$BOOT/rq.txt
 repo_conary rq --labels > "$RQ"
+# and one for the rpm files of the latest sources: the Conary version has no
+# Fedora release, so a release-only bump is seen by the file name only
+FILES=$BOOT/rq-files.txt
+repo_conary rq --ls > "$FILES"
 PLAN=$BOOT/plan.tsv
-python3 "$STATE" plan "$MANIFEST" "$REPO_LABEL" < "$RQ" > "$PLAN"
+python3 "$STATE" plan "$MANIFEST" "$REPO_LABEL" --files "$FILES" \
+    --source-built "$HERE/source-built.txt" < "$RQ" > "$PLAN"
+# hold: a source-built name whose manifest version moved on; never overwrite the
+# source recipe with a capsule
+held=$(awk -F'\t' '$3 == "hold" { print $1 "=" $2 }' "$PLAN")
+if [ -n "$held" ]; then
+    while read -r h; do
+        echo "commit-capsules: ${h%%=*} is built from source and the manifest wants ${h#*=}: update recipes/${h%%=*} (version and sha256), then run the source stage" >&2
+    done <<< "$held"
+    exit 1
+fi
 total=$(wc -l < "$PLAN")
 echo "commit-capsules: $total capsules, label $REPO_LABEL, repository $BOOT/repo"
 
