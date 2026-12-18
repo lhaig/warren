@@ -2,6 +2,8 @@
 (the toolchain and cmake), pinned by sha256."""
 import os
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -49,6 +51,10 @@ def test_glibc_devel_is_the_glibc_of_work_manifest(entries):
         glibc.epoch, glibc.version, glibc.release, glibc.arch)
 
 
+def _glibc_devel(release):
+    return manifest.Entry("glibc-devel", "0", "2.44", release, "aarch64", "0" * 64)
+
+
 def _files(*rpms):
     return "\n".join(["/etc/gai.conf", "glibc.recipe"] + list(rpms)) + "\n"
 
@@ -59,12 +65,42 @@ def _files(*rpms):
     (["glibc-2.44-2.fc45.aarch64.rpm", "glibc-2.44-10.fc45.aarch64.rpm"], False),
     (["glibc-2.44-4.fc45.aarch64.rpm", "glibc-2.44-3.fc45.aarch64.rpm"], False),
     (["glibc-2.45-1.fc45.aarch64.rpm", "glibc-2.44-3.fc45.aarch64.rpm"], False),
+    # 3 sorts above 10 as text: only numeric order sees 2.44-10 as newest
+    (["glibc-2.44-3.fc45.aarch64.rpm", "glibc-2.44-10.fc45.aarch64.rpm"], False),
     ([], False),
 ])
 def test_glibc_pin_problem_follows_the_newest_runtime_glibc(rpms, ok):
-    stub = [manifest.Entry("glibc-devel", "0", "2.44", "3.fc45", "aarch64", "0" * 64)]
+    stub = [_glibc_devel("3.fc45")]
     problem = capsule_state.glibc_pin_problem(stub, _files(*rpms))
     assert (problem is None) == ok, problem
+
+
+def test_glibc_pin_at_release_10_matches_numerically_newest():
+    stub = [_glibc_devel("10.fc45")]
+    rpms = ["glibc-2.44-3.fc45.aarch64.rpm", "glibc-2.44-10.fc45.aarch64.rpm"]
+    assert capsule_state.glibc_pin_problem(stub, _files(*rpms)) is None
+
+
+@pytest.mark.parametrize("rpms,rc,message", [
+    (["glibc-2.44-3.fc45.aarch64.rpm", "glibc-2.44-10.fc45.aarch64.rpm"], 1,
+     "glibc-devel is 2.44-3.fc45, the runtime glibc is 2.44-10.fc45"),
+    (["glibc-2.44-3.fc45.aarch64.rpm"], 0, ""),
+])
+def test_cli_glibc_pin_exit_code(tmp_path, rpms, rc, message):
+    m = tmp_path / "m.tsv"
+    manifest.write_manifest([_glibc_devel("3.fc45")], str(m))
+    ls = tmp_path / "ls"
+    ls.write_text(_files(*rpms))
+    with open(ls) as stdin:
+        r = subprocess.run(
+            [sys.executable, os.path.join(HERE, "capsule_state.py"),
+             "glibc-pin", str(m)],
+            stdin=stdin, capture_output=True, text=True)
+    assert r.returncode == rc, r.stderr
+    if message:
+        assert message in r.stderr
+    else:
+        assert r.stderr == ""
 
 
 def test_no_name_the_runtime_label_carries(entries):
