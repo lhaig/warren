@@ -6,22 +6,15 @@ records calls.  capsule_state.py is symlinked from the real tree, so the gate
 sees the real plan output.  Nothing starts a server or touches a repository.
 """
 import os
-import shutil
 import subprocess
 
 import manifest
+from script_stub import script_copy
 
-HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHA = "0" * 64
 
 STUB_REPO = r'''
-: "${BOOT:?}"
 REPO_LABEL=localhost@bootstrap:fc45
-_log() { echo "$*" >> "$BOOT/calls.log"; }
-repo_init() { mkdir -p "$BOOT/logs" "$BOOT/tmp" "$BOOT/checkouts"; _log repo_init; }
-repo_start() { _log repo_start; }
-repo_stop() { _log repo_stop; }
-repo_cvc() { _log repo_cvc "$@"; }
 repo_conary() {
     _log repo_conary "$@"
     case "$*" in
@@ -33,11 +26,7 @@ repo_conary() {
 
 
 def test_hold_row_exits_nonzero_before_any_commit(tmp_path):
-    w = tmp_path / "w"
-    (w / "lib").mkdir(parents=True)
-    shutil.copy(os.path.join(HERE, "commit-capsules.sh"), w)
-    (w / "lib" / "repo.sh").write_text(STUB_REPO)
-    os.symlink(os.path.join(HERE, "capsule_state.py"), w / "capsule_state.py")
+    w = script_copy(tmp_path, "commit-capsules.sh", STUB_REPO)
     (w / "source-built.txt").write_text("s\n")
 
     boot = tmp_path / "boot"
