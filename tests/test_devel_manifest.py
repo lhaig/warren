@@ -5,6 +5,7 @@ import re
 
 import pytest
 
+import capsule_state
 import manifest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -36,9 +37,34 @@ def test_every_line_is_pinned(entries):
         assert e.arch in ("aarch64", "noarch")
 
 
-def test_glibc_devel_stays_the_runtime_glibc(entries):
-    e = {x.name: x for x in entries}["glibc-devel"]
-    assert (e.version, e.release) == ("2.44", "2.fc45")
+def test_glibc_devel_is_the_glibc_of_work_manifest(entries):
+    """work/manifest.tsv is the fetch result the runtime label is committed
+    from: glibc-devel must carry its glibc's version-release."""
+    runtime = os.path.join(HERE, "work", "manifest.tsv")
+    if not os.path.exists(runtime):
+        pytest.skip("no work/manifest.tsv")
+    glibc = {e.name: e for e in manifest.read_manifest(runtime)}["glibc"]
+    devel = {e.name: e for e in entries}["glibc-devel"]
+    assert (devel.epoch, devel.version, devel.release, devel.arch) == (
+        glibc.epoch, glibc.version, glibc.release, glibc.arch)
+
+
+def _files(*rpms):
+    return "\n".join(["/etc/gai.conf", "glibc.recipe"] + list(rpms)) + "\n"
+
+
+@pytest.mark.parametrize("rpms,ok", [
+    (["glibc-2.44-2.fc45.aarch64.rpm", "glibc-2.44-3.fc45.aarch64.rpm"], True),
+    (["glibc-2.44-3.fc45.aarch64.rpm"], True),
+    (["glibc-2.44-2.fc45.aarch64.rpm", "glibc-2.44-10.fc45.aarch64.rpm"], False),
+    (["glibc-2.44-4.fc45.aarch64.rpm", "glibc-2.44-3.fc45.aarch64.rpm"], False),
+    (["glibc-2.45-1.fc45.aarch64.rpm", "glibc-2.44-3.fc45.aarch64.rpm"], False),
+    ([], False),
+])
+def test_glibc_pin_problem_follows_the_newest_runtime_glibc(rpms, ok):
+    stub = [manifest.Entry("glibc-devel", "0", "2.44", "3.fc45", "aarch64", "0" * 64)]
+    problem = capsule_state.glibc_pin_problem(stub, _files(*rpms))
+    assert (problem is None) == ok, problem
 
 
 def test_no_name_the_runtime_label_carries(entries):

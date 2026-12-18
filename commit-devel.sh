@@ -15,8 +15,9 @@
 #   * the names that label does not carry as binaries, minus
 #     systemd-standalone-sysusers (fc45's systemd provides sysusers, the
 #     standalone package would conflict with it);
-#   * glibc-devel is pinned to 2.44-2.fc45, the glibc of the runtime label.  The
-#     rpm is Fedora's signed build from Koji; its sha256 is the pin;
+#   * glibc-devel is pinned to the same version-release as glibc on the runtime
+#     label (re-pin whenever the runtime glibc moves).  The rpm is Fedora's
+#     signed build from Koji; its sha256 is the pin;
 #   * cmake, cmake-data, cmake-filesystem and what dnf adds for them on top of
 #     fc45 and the toolchain (emacs-filesystem, jsoncpp, libuv, rhash,
 #     vim-filesystem), resolved with fc45 and the toolchain already installed;
@@ -51,9 +52,12 @@ MANIFEST=$HERE/devel/manifest-devel.tsv
 # shellcheck source=lib/repo.sh
 . "$HERE/lib/repo.sh"
 
-# the signed Fedora build of glibc-devel, same version as the runtime glibc
-GLIBC_DEVEL_URL=https://kojipkgs.fedoraproject.org/packages/glibc/2.44/2.fc45/data/signed/f577861e/aarch64/glibc-devel-2.44-2.fc45.aarch64.rpm
+# the signed Fedora build of glibc-devel (Koji signing key directory), same
+# version-release as the runtime glibc: both come from the manifest row
+KOJI_SIGNED=https://kojipkgs.fedoraproject.org/packages/glibc
+KOJI_KEY=f577861e
 sha_of() { awk -F'\t' -v n="$1" '$1 == n {print $6}' "$MANIFEST"; }
+glibc_devel_nvra() { awk -F'\t' '$1 == "glibc-devel" {print $3 "\t" $4 "\t" $5}' "$MANIFEST"; }
 
 repo_init
 repo_probe
@@ -73,9 +77,20 @@ if dup:
     sys.exit(1)
 PY
 
+# glibc-devel must be the glibc of the runtime label (a release-only move of
+# glibc, 2.44-2 to 2.44-3, is a re-pin of the manifest)
+repo_conary rq --ls --install-label "$RUNTIME_LABEL" glibc:source > "$BOOT/rq-runtime-glibc-files.txt"
+python3 "$HERE/capsule_state.py" glibc-pin "$MANIFEST" < "$BOOT/rq-runtime-glibc-files.txt" ||
+    die "glibc-devel is not the glibc release on $RUNTIME_LABEL; re-pin devel/manifest-devel.tsv"
+
 # idempotent skip: the devel label holds exactly the manifest
 rq_label "$REPO_LABEL" > "$BOOT/rq-devel.txt"
-if python3 "$HERE/capsule_state.py" verify "$MANIFEST" "$REPO_LABEL" < "$BOOT/rq-devel.txt" > /dev/null 2>&1; then
+# (the Conary version has no Fedora release, so the rpm file names of the
+# sources are compared too: a release-only re-pin is a change)
+repo_conary rq --ls --install-label "$REPO_LABEL" > "$BOOT/rq-devel-files.txt"
+if python3 "$HERE/capsule_state.py" verify "$MANIFEST" "$REPO_LABEL" < "$BOOT/rq-devel.txt" > /dev/null 2>&1 &&
+    ! python3 "$HERE/capsule_state.py" plan "$MANIFEST" "$REPO_LABEL" --files "$BOOT/rq-devel-files.txt" \
+        < "$BOOT/rq-devel.txt" | grep -qv 'skip$'; then
     log "$REPO_LABEL already holds the $(wc -l < "$MANIFEST") toolchain capsules"
     exit 0
 fi
@@ -128,12 +143,15 @@ fi
 # glibc-devel: Koji, pinned by sha256
 if [ -n "$(stage_pool | grep -x glibc-devel || true)" ]; then
     tmp=$(mktemp -d "$WORK/fetch.XXXXXX")
-    log "downloading glibc-devel-2.44-2.fc45 from Koji"
-    curl -fsS --proto '=https' --tlsv1.2 -o "$tmp/glibc-devel.rpm" "$GLIBC_DEVEL_URL" ||
-        { rm -rf "$tmp"; die "cannot download $GLIBC_DEVEL_URL"; }
+    IFS=$'\t' read -r gver grel garch <<< "$(glibc_devel_nvra)"
+    gfile=glibc-devel-$gver-$grel.$garch.rpm
+    url=$KOJI_SIGNED/$gver/$grel/data/signed/$KOJI_KEY/$garch/$gfile
+    log "downloading $gfile from Koji"
+    curl -fsS --proto '=https' --tlsv1.2 -o "$tmp/glibc-devel.rpm" "$url" ||
+        { rm -rf "$tmp"; die "cannot download $url"; }
     got=$(sha256sum "$tmp/glibc-devel.rpm" | cut -d' ' -f1)
     [ "$got" = "$(sha_of glibc-devel)" ] || { rm -rf "$tmp"; die "glibc-devel sha256 $got is not the pinned one"; }
-    mv "$tmp/glibc-devel.rpm" "$WORK/rpms/glibc-devel-2.44-2.fc45.aarch64.rpm"
+    mv "$tmp/glibc-devel.rpm" "$WORK/rpms/$gfile"
     rm -rf "$tmp"
 fi
 

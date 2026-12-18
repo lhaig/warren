@@ -11,6 +11,9 @@ are not listed by rq and are ignored here).
   capsule_state.py verify MANIFEST LABEL [EXTRA...] < rq
                                                 -> count; exit 1 on a mismatch
                                                    (EXTRA: non-capsule troves)
+  capsule_state.py glibc-pin MANIFEST < rq-ls-glibc
+                                                -> exit 1 when glibc-devel is not
+                                                   the runtime glibc release
   capsule_state.py warnings LOG...              -> count per warning class
 
 Actions (the manifest's mapped Conary version is the one wanted):
@@ -107,6 +110,35 @@ def parse_rpm_files(text):
         if m:
             found[m.group("name")].add(line.strip())
     return dict(found)
+
+
+def _natural(text):
+    return [(0, int(t)) if t.isdigit() else (1, t)
+            for t in re.findall(r"\d+|[A-Za-z]+", text)]
+
+
+def glibc_pin_problem(entries, files_text):
+    """None when glibc-devel of the manifest is the newest glibc rpm of the
+    runtime label (``rq --ls glibc``); else a message.
+
+    The label keeps the rpm of every release in the glibc source, so the
+    newest version-release is the runtime glibc."""
+    devel = {e.name: e for e in entries}.get("glibc-devel")
+    if devel is None:
+        return "no glibc-devel in the manifest"
+    rpms = parse_rpm_files(files_text).get("glibc")
+    if not rpms:
+        return "no glibc rpm on the runtime label"
+    newest = None
+    for fn in rpms:
+        m = RPM_FILE_RE.match(fn)
+        key = (_natural(m.group("ver")), _natural(m.group("rel")))
+        if newest is None or key > newest[0]:
+            newest = (key, m.group("ver"), m.group("rel"))
+    if (devel.version, devel.release) != newest[1:]:
+        return ("glibc-devel is %s-%s, the runtime glibc is %s-%s"
+                % (devel.version, devel.release, newest[1], newest[2]))
+    return None
 
 
 def source_counts(text, label):
@@ -208,6 +240,12 @@ def main(argv):
                              key=lambda kv: (-kv[1], kv[0])):
             print("%7d  %s" % (n, cls))
         return 0
+    if argv[:1] == ["glibc-pin"] and len(argv) == 2:
+        problem = glibc_pin_problem(manifest.read_manifest(argv[1]),
+                                    sys.stdin.read())
+        if problem:
+            sys.stderr.write("%s\n" % problem)
+        return 1 if problem else 0
     if len(argv) < 3 or argv[0] not in ("plan", "verify"):
         sys.stderr.write(__doc__)
         return 2
