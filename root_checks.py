@@ -199,8 +199,8 @@ def parse_verify(text):
 
 
 def classify_verify(diffs, ghosts=frozenset(), accepted=None,
-                    ld_so_conf_ok=False):
-    """(accepted, rejected): lists of (kind, path[, reason]).  ld_so_conf_ok:
+                    allow_ld_so_conf=False):
+    """(accepted, rejected): lists of (kind, path[, reason]).  allow_ld_so_conf:
     the root holds a source-built trove and /etc/ld.so.conf has the expected
     content (ld_so_conf_ok())."""
     table = ACCEPTED if accepted is None else accepted
@@ -209,7 +209,7 @@ def classify_verify(diffs, ghosts=frozenset(), accepted=None,
         if kind != "?" and path in ghosts:
             ok.append((kind, path, GHOST_REASON))
             continue
-        if ld_so_conf_ok and kind == "Mod" and path == LD_SO_CONF:
+        if allow_ld_so_conf and kind == "Mod" and path == LD_SO_CONF:
             ok.append((kind, path, LD_SO_CONF_REASON))
             continue
         for glob, kinds, reason in table:
@@ -293,7 +293,7 @@ def main(argv=None):
         with open(argv[1], encoding="utf-8", errors="surrogateescape") as fh:
             ghosts = parse_ghosts(fh.read())
         ok, bad = classify_verify(parse_verify(sys.stdin.read()), ghosts,
-                                  ld_so_conf_ok=ld_ok)
+                                  allow_ld_so_conf=ld_ok)
         print("verify differences: %d accepted, %d unexplained"
               % (len(ok), len(bad)))
         # one line per reason, not one per path: there are tens of thousands

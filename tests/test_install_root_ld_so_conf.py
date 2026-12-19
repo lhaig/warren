@@ -5,15 +5,14 @@ import os
 import re
 import subprocess
 
+from verify_output import LD_SO_CONF_MOD, SHIPPED_LD
+
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(HERE, "install-root.sh")
 CHECKS = os.path.join(HERE, "root_checks.py")
 
-SHIPPED = "include ld.so.conf.d/*.conf\n"
-VERIFY = (
-    "   Mod -rw-r--r--    1 root  root  26 2026-03-31 15:27:12 UTC "
-    "/etc/ld.so.conf\n   --->  -rw-r--r--    1 root  root  38 "
-    "2026-03-31 15:27:12 UTC\n")
+SHIPPED = SHIPPED_LD
+VERIFY = LD_SO_CONF_MOD
 
 
 def c3_source():

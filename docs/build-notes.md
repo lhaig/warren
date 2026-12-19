@@ -1136,7 +1136,15 @@ no rpm, and the manifest version is not the one built) and the repo stage stops
 with "update recipes/zlib-ng-compat (version and sha256), then run the source
 stage". Update the recipe's version and SHA-256, run the source stage (the
 recipe differs from the label's, so it dry-runs, commits and rebuilds), then
-the repo stage skips the name. A release-only bump of the same upstream version
+the repo stage skips the name. Against the hosted repository, from the
+directory of `run-proof.sh` (a hold only occurs on the hosted label):
+
+    ./run-proof.sh --repo hosted --only source   # dry run, commit and rebuild of the updated recipe
+    ./run-proof.sh --repo hosted --from repo     # repo skips the name; conary..boot-lima
+
+`--only` and `--from` cannot be combined, and `--from repo` runs the source
+stage again; it logs "skip" because the label already holds a binary of the
+latest source. A release-only bump of the same upstream version
 is skipped too: the source build stays. A source-built name that has only its
 capsule on the label (`--repo local`) is planned like any other capsule.
 

@@ -7,6 +7,7 @@ import pytest
 
 import manifest
 import root_checks as rc
+from verify_output import LD_SO_CONF_MOD, SHIPPED_LD
 
 E = manifest.Entry
 SHA = "0" * 64
@@ -226,9 +227,6 @@ def test_source_built_in_root_picks_names_conary_holds_without_an_rpm():
     assert rc.source_built_installed("", "zlib-ng-compat") is False
 
 
-SHIPPED_LD = "include ld.so.conf.d/*.conf\n"
-
-
 def test_ld_so_conf_content_check():
     assert rc.ld_so_conf_ok(SHIPPED_LD, SHIPPED_LD + "/usr/lib64\n")
     assert rc.ld_so_conf_ok(SHIPPED_LD.rstrip("\n"), SHIPPED_LD + "/usr/lib64\n")
@@ -240,19 +238,18 @@ def test_ld_so_conf_content_check():
 
 def test_ld_so_conf_is_accepted_only_when_the_root_checks_out():
     ok, bad = rc.classify_verify([("Mod", "/etc/ld.so.conf")], set(),
-                                 ld_so_conf_ok=True)
+                                 allow_ld_so_conf=True)
     assert ok and not bad
     assert "ldconfig" in ok[0][2]
     # capsule-only root, or other content: not explained
     ok, bad = rc.classify_verify([("Mod", "/etc/ld.so.conf")], set())
     assert bad == [("Mod", "/etc/ld.so.conf")] and not ok
     ok, bad = rc.classify_verify([("Del", "/etc/ld.so.conf")], set(),
-                                 ld_so_conf_ok=True)
+                                 allow_ld_so_conf=True)
     assert bad and not ok
 
 
 def _classify(tmp_path, monkeypatch, capsys, actual, *extra):
-    import io
     ghosts = tmp_path / "ghosts"
     ghosts.write_text("")
     shipped = tmp_path / "shipped"
@@ -262,10 +259,7 @@ def _classify(tmp_path, monkeypatch, capsys, actual, *extra):
     args = ["verify-classify", str(ghosts)]
     if extra:
         args += ["--ld-so-conf", str(shipped), str(act)]
-    monkeypatch.setattr(sys, "stdin", io.StringIO(
-        "   Mod -rw-r--r--    1 root  root  26 2026-03-31 15:27:12 UTC "
-        "/etc/ld.so.conf\n   --->  -rw-r--r--    1 root  root  38 "
-        "2026-03-31 15:27:12 UTC\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(LD_SO_CONF_MOD))
     code = rc.main(args)
     capsys.readouterr()
     return code
