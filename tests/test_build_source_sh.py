@@ -4,6 +4,8 @@ import subprocess
 
 import pytest
 
+from script_stub import run_copy, script_copy, stub_tools
+
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(HERE, "build-source.sh")
 BASH = "/bin/bash" if os.path.exists("/bin/bash") else "bash"
@@ -65,3 +67,74 @@ def test_no_tls_opt_out_and_no_password_on_a_command_line():
 def test_runs_cvc_as_the_owner_not_as_root():
     text = open(SCRIPT).read()
     assert "setpriv" in text or "runuser" in text
+
+
+# ---- hosted mode against stubs: which label the chroot is built against ----
+
+TOOLS = "localhost@warren:tools"
+STUB_RMAKE_LIB = r'''
+rmake_prepare() { :; }
+rmake_stop() { :; }
+rmake_sampler_stop() { :; }
+rmake_write_config() { echo "rmake_write_config $*" >> "$TEST_LOG"; exit 7; }
+'''
+STUB_COMMIT_SOURCE = r'''#!/bin/bash
+echo "commit-source $*" >> "$TEST_LOG"
+case $1 in
+rq) case "$*" in
+    *"$TOOLS_AT"*) echo "conary=$TOOLS_AT/1-1-1"; echo "conary-policy=$TOOLS_AT/1-1-1" ;;
+    esac ;;
+recipe-state) echo unchanged ;;
+decision) printf 'build\tx\n' ;;
+esac
+'''
+
+
+def hosted_run(tmp_path, tools_at):
+    """build-source.sh in hosted mode, up to rmake_write_config (the stub
+    library exits 7 there); the files it needs are stubs."""
+    if os.getuid() == 0:
+        pytest.skip("the stub owner of /build must not be root")
+    w = script_copy(tmp_path, "build-source.sh", "", links=(
+        "source_state.py", "source-built.txt",
+        "recipes/zlib-ng-compat/zlib-ng-compat.recipe"))
+    (w / "lib" / "rmake.sh").write_text(STUB_RMAKE_LIB)
+    cs = w / "commit-source.sh"
+    cs.write_text(STUB_COMMIT_SOURCE)
+    boot = tmp_path / "boot"
+    boot.mkdir()
+    (tmp_path / "rmake" / "rmake").mkdir(parents=True)
+    for f in ("ca.crt", "pw"):
+        (tmp_path / f).write_text("x\n")
+    stubs = stub_tools(tmp_path, {
+        "id": "echo 0",
+        "awk": "echo 0000000000200000",
+        "getent": "exit 0",
+        "stat": "echo %d:%d" % (os.getuid(), os.getgid()),
+        "setpriv": 'while [ "$1" != env ]; do shift; done; exec "$@"',
+    })
+    log = tmp_path / "test.log"
+    p, _ = run_copy(
+        w, "build-source.sh", boot, [tmp_path], REPO_MODE="hosted",
+        PATH="%s:%s" % (stubs, os.environ["PATH"]), RMAKE_SRC=str(tmp_path / "rmake"),
+        REPO_CA=str(tmp_path / "ca.crt"), REPO_PWFILE=str(tmp_path / "pw"),
+        TEST_LOG=str(log), TOOLS_AT=tools_at)
+    return p, log.read_text() if log.exists() else ""
+
+
+def test_hosted_uses_the_warren_tools_label(tmp_path):
+    p, log = hosted_run(tmp_path, TOOLS)
+    assert p.returncode == 7, p.stderr
+    assert "commit-source rq conary conary-policy --install-label %s" % TOOLS in log
+    assert "rmake:support" not in log
+    assert ("rmake_write_config localhost@bootstrap:fc45 %s localhost@bootstrap:fc45 "
+            "localhost@bootstrap:fc45-devel" % TOOLS) in log
+    assert "source: conary and conary-policy found on %s" % TOOLS in p.stdout
+
+
+def test_hosted_stops_when_the_tools_are_only_on_rmake_support(tmp_path):
+    p, log = hosted_run(tmp_path, "localhost@rmake:support")
+    assert p.returncode == 1
+    assert TOOLS in p.stderr and "commit-tools.sh" in p.stderr
+    assert "prep-hosted" not in p.stderr
+    assert "rmake_write_config" not in log

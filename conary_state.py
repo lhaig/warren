@@ -3,7 +3,9 @@
 
   conary_state.py version MAKEFILE COMMIT      -> the trove version
   conary_state.py render TEMPLATE VERSION      -> the recipe, on stdout
-  conary_state.py plan VERSION LABEL < rq      -> skip | cook | resync | full
+  conary_state.py plan VERSION LABEL [NAME] < rq
+                                               -> skip | cook | resync | full
+                                                  (NAME defaults to conary)
   conary_state.py requires < rq-deps           -> the requirements, one a line
   conary_state.py dropped                      -> the dependencies the recipe drops
   conary_state.py report REQ.tsv DROPPED.tsv   -> dep -> provider; exit 1 if
@@ -169,10 +171,10 @@ def owns_dir(ls_text, path):
     return path in (line.strip() for line in ls_text.splitlines())
 
 
-def plan(version, rq_text, label):
+def plan(version, rq_text, label, name="conary"):
     """skip | cook | resync | full, with capsule_state's semantics."""
     binaries, sources = capsule_state.parse_rq(rq_text, label)
-    return capsule_state.decide("conary", version, binaries, sources)
+    return capsule_state.decide(name, version, binaries, sources)
 
 
 def main(argv):
@@ -184,8 +186,8 @@ def main(argv):
         with open(argv[1]) as fh:
             sys.stdout.write(render_recipe(fh.read(), argv[2]))
         return 0
-    if len(argv) == 3 and argv[0] == "plan":
-        print(plan(argv[1], sys.stdin.read(), argv[2]))
+    if len(argv) in (3, 4) and argv[0] == "plan":
+        print(plan(argv[1], sys.stdin.read(), argv[2], *argv[3:]))
         return 0
     if len(argv) == 1 and argv[0] == "requires":
         for dep in requirements(sys.stdin.read()):

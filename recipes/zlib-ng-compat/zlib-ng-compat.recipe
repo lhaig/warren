@@ -28,7 +28,7 @@ class ZlibNgCompat(CPackageRecipe):
     # on localhost@bootstrap:fc45 (the runtime capsules), on
     # localhost@bootstrap:fc45-devel (gcc, make, binutils, glibc-devel, cmake
     # and what they need) and, for conary and conary-policy, which the cook in
-    # the chroot needs, on localhost@rmake:support (see docs/build-notes.md).
+    # the chroot needs, on localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).
     clearBuildReqs()
     buildRequires = [
         'cmake',

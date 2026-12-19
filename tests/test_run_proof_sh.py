@@ -101,6 +101,7 @@ def test_all_stages_in_order_with_exact_argv(env):
         "devenv bash /distro/commit-capsules.sh /distro/work",
         "devenv bash /distro/commit-conary.sh /distro/work",
         "devenv bash /distro/check-conary.sh",
+        "devenv bash /distro/commit-tools.sh /distro/work",
         "rdevenv --root bash /distro/build-source.sh /distro/work",
         "devenv bash /distro/commit-group.sh /distro/work",
         "devenv --root bash /distro/install-root.sh /distro/work --force",
@@ -108,7 +109,7 @@ def test_all_stages_in_order_with_exact_argv(env):
         "bootvm qemu %s/image.raw" % os.path.realpath(work(env)),
         "bootvm lima %s/image.raw" % os.path.realpath(work(env)),
     ]
-    for line in c[:7]:
+    for line in c[:8]:
         assert "cwd=%s" % cw in line
     assert all(l.endswith("stdin=eof") for l in c), c
     # one log per stage
@@ -148,6 +149,12 @@ def test_conary_stage_check_not_run_after_commit_failure(env):
     rc, out = run(dict(env, STUB_FAIL_MATCH="commit-conary"))
     assert rc != 0 and "FAIL conary" in out
     assert not any("check-conary" in l for l in calls(env))
+
+
+def test_source_stage_stops_when_commit_tools_fails(env):
+    rc, out = run(dict(env, STUB_FAIL_MATCH="commit-tools"))
+    assert rc != 0 and "FAIL source" in out
+    assert not any("build-source" in l for l in calls(env))
 
 
 def test_from_runs_selected_stages_only(env):
@@ -248,7 +255,7 @@ def test_missing_work_dir_is_created(env):
 URL = "https://host.docker.internal:8443/conary/"
 PW = "s3cr3t-tok-9f8a7b6c5d4e"
 PREFIX = "env REPO_MODE=hosted REPO_URL=%s " % URL
-REPO_USING = {"commit-capsules", "commit-conary", "check-conary", "build-source",
+REPO_USING = {"commit-capsules", "commit-conary", "commit-tools", "check-conary", "build-source",
               "commit-group", "install-root"}
 
 
@@ -269,12 +276,15 @@ def test_hosted_flag_prefixes_exactly_the_repo_using_calls(env):
     assert rc == 0, out
     assert "run-proof: repository hosted %s" % URL in out
     a = argvs(env)
-    assert len(a) == 11
+    assert len(a) == 12
     for line in a:
         uses = any(n in line for n in REPO_USING)
         assert (PREFIX in line) == uses, line
     assert "devenv --root %sbash /distro/install-root.sh /distro/work --force" % PREFIX in a
     assert "rdevenv --root %sbash /distro/build-source.sh /distro/work" % PREFIX in a
+    assert "devenv %sbash /distro/commit-tools.sh /distro/work" % PREFIX in a
+    assert a.index("devenv %sbash /distro/commit-tools.sh /distro/work" % PREFIX) + 1 == \
+        a.index("rdevenv --root %sbash /distro/build-source.sh /distro/work" % PREFIX)
     assert "devenv %sbash /distro/commit-capsules.sh /distro/work" % PREFIX in a
     assert "devenv --root bash /distro/make-image.sh" in a
 
@@ -396,7 +406,8 @@ def test_hosted_from_source_checks_the_files(env):
 def test_source_stage_in_local_mode_needs_no_files_and_has_no_prefix(env):
     rc, out = run(env, "--only", "source")
     assert rc == 0, out
-    assert argvs(env) == ["rdevenv --root bash /distro/build-source.sh /distro/work"]
+    assert argvs(env) == ["devenv bash /distro/commit-tools.sh /distro/work",
+                          "rdevenv --root bash /distro/build-source.sh /distro/work"]
 
 
 def test_source_stage_runs_between_conary_and_group(env):
@@ -416,4 +427,5 @@ def test_rmake_devenv_defaults_to_run_rmake_next_to_devenv_run(env, tmp_path):
     os.chmod(rr, 0o755)
     rc, out = run(e, "--only", "source")
     assert rc == 0, out
-    assert argvs(e) == ["rdevenv --root bash /distro/build-source.sh /distro/work"]
+    assert argvs(e) == ["devenv bash /distro/commit-tools.sh /distro/work",
+                        "rdevenv --root bash /distro/build-source.sh /distro/work"]

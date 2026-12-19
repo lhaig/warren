@@ -1,0 +1,15 @@
+# conary-policy as a source-built trove, for the build chroots of the source
+# stage.  Not generated: tracked by hand.  commit-tools.sh renders @VERSION@
+# (<Makefile VERSION>_git<12 hex digits of the checkout HEAD>, conary_state.py
+# render) and commits it with a git archive of the conary-policy checkout.
+class ConaryPolicy(PackageRecipe):
+    name = 'conary-policy'
+    version = '@VERSION@'
+
+    clearBuildReqs()
+
+    def setup(r):
+        r.addArchive('conary-policy-%(version)s.tar.gz')
+        r.Install('policy/*.py', '/usr/lib/conary/policy/', mode=0o644)
+        # the policy modules import conary, which the chroot provides
+        r.Requires(exceptDeps=r'python: .*')

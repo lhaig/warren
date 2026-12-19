@@ -9,7 +9,7 @@
 #   2 recipes    make-capsules.py           container
 #   3 repo       commit-capsules.sh         container
 #   4 conary     commit-conary.sh, check-conary.sh   container
-#   5 source     build-source.sh            rMake container, --root
+#   5 source     commit-tools.sh (container), build-source.sh (rMake container, --root)
 #   6 group      commit-group.sh            container
 #   7 root       install-root.sh --force    container, --root
 #   8 image      make-image.sh              container, --root
@@ -34,7 +34,10 @@
 # the admin password from work/repo-vm/, read inside the container.  The
 # password is never on a command line.
 #
-# The source stage builds zlib-ng-compat from source with rMake (build-source.sh)
+# The source stage first commits conary and conary-policy to the label
+# localhost@warren:tools (commit-tools.sh; nothing when they are current), which
+# the rMake chroot cooks against.  Then it builds zlib-ng-compat from source
+# with rMake (build-source.sh)
 # and commits it to the hosted repository, so that group-bootstrap carries the
 # source build and not the Fedora capsule.  It runs in the rMake container
 # (RMAKE_DEVENV, default $CONARY_SRC/devenv/run-rmake: --cap-add SYS_ADMIN for
@@ -206,7 +209,10 @@ stage_cmd() {
         rcontainer bash /distro/commit-conary.sh /distro/work || return 1
         rcontainer bash /distro/check-conary.sh
         ;;
-    source) RUNNER=rmake_container rcontainer --root bash /distro/build-source.sh /distro/work ;;
+    source)
+        rcontainer bash /distro/commit-tools.sh /distro/work || return 1
+        RUNNER=rmake_container rcontainer --root bash /distro/build-source.sh /distro/work
+        ;;
     group) rcontainer bash /distro/commit-group.sh /distro/work ;;
     root) rcontainer --root bash /distro/install-root.sh /distro/work --force ;;
     image) container --root bash /distro/make-image.sh ;;

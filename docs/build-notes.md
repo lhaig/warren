@@ -1046,12 +1046,28 @@ every `ZLIB_1.2.x` symbol version, and their file paths are identical.
 
 ## The source stage: zlib-ng-compat built by rMake (build-source.sh)
 
-`run-proof.sh` stage 5, `source`, runs `build-source.sh WORKDIR` in the rMake
+`run-proof.sh` stage 5, `source`, first runs `commit-tools.sh WORKDIR` (below),
+then `build-source.sh WORKDIR` in the rMake
 container (`devenv/run-rmake --root`, `RMAKE_DEVENV`): it commits
 `recipes/zlib-ng-compat` to `localhost@bootstrap:fc45`, builds it with a
 single-host rMake in a chroot and commits the binary. `group-bootstrap` then
 carries the source build, and the installed root and the image hold it as an
 ordinary trove, not a capsule.
+
+**commit-tools.sh.** Hosted mode only (local mode prints a skip). It commits
+conary and conary-policy to `localhost@warren:tools` and nothing else: the
+label is set in the script (`export REPO_LABEL=localhost@warren:tools`, before
+`lib/repo.sh` is sourced) and never taken from the environment. Its state is
+`$BOOT/tools` (logs, checkouts, `conaryrc`), so the conary stage's files are
+untouched, and its trees are `WORKDIR/tools/conary` and
+`WORKDIR/tools/conary-policy`. conary is `commit-conary.sh` with that label.
+conary-policy is `<Makefile VERSION>_git<12 hex digits of HEAD>` of the checkout
+at `$POLICY_SRC` (`/policy`): a git archive of `policy/`, rendered from
+`recipes/conary-policy/conary-policy.recipe`, committed and cooked. Both are
+idempotent: `conary_state.py plan` (`capsule_state.decide`) gives skip when the
+binary of that version is on the label, cook when only the `:source` is, full or
+resync otherwise, so a second run commits nothing. A new HEAD of either
+checkout gives a new version.
 
 **Modes.** `--repo hosted` only. In `--repo local` mode the script logs
 `source: --repo local builds no source packages; group-bootstrap keeps the
@@ -1105,10 +1121,13 @@ key (`rmake-bus-certs key-pattern`) and fails when there are none. See rMake's
 **Build requirements** come from `localhost@bootstrap:fc45` (runtime capsules),
 `localhost@bootstrap:fc45-devel` (gcc, make, binutils, glibc-devel, cmake and
 what they need; `commit-devel.sh`, pinned in `devel/manifest-devel.tsv`) and
-`localhost@rmake:support` (conary and conary-policy, which the cook in the
-chroot needs). The last label is created by rMake's end-to-end test
-(`E2E_REPO=hosted`, `rmake_test/e2e/prep-hosted.sh`), not by Warren; the script
-stops with a message when it is missing. The capsules' components are `:rpm`,
+`localhost@warren:tools` (conary and conary-policy, which the cook in the
+chroot needs). The last label is Warren's own, written by `commit-tools.sh`
+(`run-proof.sh` runs it first in the source stage); `build-source.sh` queries
+it, logs `source: conary and conary-policy found on localhost@warren:tools`, and
+stops with a message naming `commit-tools.sh` when it is missing. rMake's
+hosted end-to-end test keeps its own label, `localhost@rmake:support`
+(`rmake_test/e2e/prep-hosted.sh`); Warren does not use it. The capsules' components are `:rpm`,
 so the recipe names packages, not components. TLS is verified against
 `work/repo-vm/ca.crt` everywhere; there is no switch to turn it off. The
 password goes only into 0600 files in a scratch directory of the container.

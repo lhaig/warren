@@ -145,6 +145,14 @@ def test_plan_decision(lines, action):
     assert conary_state.plan(V, rq(*lines), LABEL) == action
 
 
+def test_plan_name_selects_the_trove():
+    lines = rq("conary-policy:source=%s/1.4_git%s-1" % (LABEL, HASH),
+               "conary=%s/%s-1-1" % (LABEL, V))
+    v = "1.4_git" + HASH
+    assert conary_state.plan(v, lines, LABEL, "conary-policy") == "cook"
+    assert conary_state.plan(v, lines, LABEL) == "full"
+
+
 # ---- verify accepts the known non-capsule troves ----------------------------
 
 def E(name, version="1.0"):

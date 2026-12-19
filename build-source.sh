@@ -31,8 +31,8 @@
 #
 # Build requirements: capsules on localhost@bootstrap:fc45 and
 # localhost@bootstrap:fc45-devel (commit-devel.sh), and conary and conary-policy
-# on localhost@rmake:support, which rMake's end-to-end test creates
-# (rmake_test/e2e/prep-hosted.sh).  Without them the script stops and says so.
+# on localhost@warren:tools (commit-tools.sh, which run-proof.sh runs before
+# this script).  Without them the script stops and says so.
 # rMake's start-up and checks are $RMAKE_SRC/extra/rmake-host.sh, shared with
 # rMake's end-to-end driver.
 # The repository is reached over verified TLS (CA work/repo-vm/ca.crt); there is
@@ -71,7 +71,7 @@ REPO_PWFILE=${REPO_PWFILE:-$DISTRO/work/repo-vm/admin-password}
 REPO_ARCH=aarch64
 LABEL=localhost@bootstrap:fc45
 DEVEL_LABEL=localhost@bootstrap:fc45-devel
-SUPPORT_LABEL=localhost@rmake:support
+TOOLS_LABEL=localhost@warren:tools
 BUILD_TIMEOUT=${RMAKE_BUILD_TIMEOUT:-1800}
 
 [ "$(id -u)" = 0 ] || die "run as root (devenv/run-rmake --root)"
@@ -124,18 +124,19 @@ mapfile -t names < <(python3 "$HERE/source_state.py" names "$HERE/source-built.t
 [ "${#names[@]}" -gt 0 ] || die "source-built.txt lists no package"
 
 # the build requirements that are not on the two bootstrap labels
-csrc rq conary conary-policy --install-label "$SUPPORT_LABEL" > "$SCRATCH/support.txt" 2> "$SCRATCH/support.err" || true
+csrc rq conary conary-policy --install-label "$TOOLS_LABEL" > "$SCRATCH/tools.txt" 2> "$SCRATCH/tools.err" || true
 for p in conary conary-policy; do
-    grep -q "^$p=" "$SCRATCH/support.txt" ||
-        die "$p is not on $SUPPORT_LABEL, which the chroot needs to cook; it is created by rMake's end-to-end test (E2E_REPO=hosted, rmake_test/e2e/prep-hosted.sh)"
+    grep -q "^$p=" "$SCRATCH/tools.txt" ||
+        die "$p is not on $TOOLS_LABEL, which the chroot needs to cook; commit them with commit-tools.sh (run-proof.sh --repo hosted --only source runs it)"
 done
+log "conary and conary-policy found on $TOOLS_LABEL"
 
 total_start=$SECONDS
 started=
 start_rmake() {
     [ -z "$started" ] || return 0
     rmake_prepare
-    rmake_write_config "$LABEL" "$SUPPORT_LABEL $LABEL $DEVEL_LABEL"
+    rmake_write_config "$LABEL" "$TOOLS_LABEL $LABEL $DEVEL_LABEL"
     # the argv sampler: a pattern file of the password and the bus key lines
     # (0600, in the container's /tmp), its positive control, then the sampler
     # runs until the scan at the end
