@@ -59,7 +59,10 @@ fi
 # in hosted mode that is an error, and so is a failed query.
 pins=()
 while read -r sname; do
-    upstream=$(python3 "$STATE" upstream "$MANIFEST" "$sname" 2> /dev/null) || continue
+    upstream=$(python3 "$STATE" upstream "$MANIFEST" "$sname" 2> /dev/null) || {
+        echo "commit-group: $sname (source-built.txt) is not in $MANIFEST; not pinning it" >&2
+        continue
+    }
     qrc=0
     repo_conary rq "$sname" --troves --all-versions --install-label "$REPO_LABEL" \
         > "$BOOT/rq-source-$sname.txt" 2> "$BOOT/rq-source-$sname.err" || qrc=$?
