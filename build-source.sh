@@ -24,12 +24,17 @@
 #      fetched and its SHA-256 checked by the recipe, outside the chroot), and
 #      `rmake build NAME=LABEL` and `rmake commit` put the binary on the label.
 #   4. the label must now hold a binary built from that source with no :rpm
-#      component; the repository password must not be in rMake's files.
+#      component; the repository password and the bus private keys must be in
+#      none of rMake's files and in no rMake process's argv (an argv sampler
+#      runs while rMake does), and the message bus must listen on 127.0.0.1
+#      only.
 #
 # Build requirements: capsules on localhost@bootstrap:fc45 and
 # localhost@bootstrap:fc45-devel (commit-devel.sh), and conary and conary-policy
 # on localhost@rmake:support, which rMake's end-to-end test creates
 # (rmake_test/e2e/prep-hosted.sh).  Without them the script stops and says so.
+# rMake's start-up and checks are $RMAKE_SRC/extra/rmake-host.sh, shared with
+# rMake's end-to-end driver.
 # The repository is reached over verified TLS (CA work/repo-vm/ca.crt); there is
 # no switch to turn verification off.  The admin password is read from
 # work/repo-vm/admin-password into 0600 files in a scratch directory of the
@@ -89,11 +94,14 @@ mkdir -p "$BOOT"
 chown "$owner" "$BOOT"
 chmod 0700 "$BOOT"
 mkdir "$SCRATCH/rmake" && chmod 0700 "$SCRATCH/rmake"
+# the directories the secret scan reads are rMake's own: not the caller's to narrow
+unset RMAKE_SCAN_DIRS
 # shellcheck source=lib/rmake.sh
 . "$HERE/lib/rmake.sh"
 cleanup() {
     local rc=$?
     set +e
+    rmake_sampler_stop
     rmake_stop
     rm -rf "$SCRATCH"
     exit $rc
@@ -128,7 +136,16 @@ start_rmake() {
     [ -z "$started" ] || return 0
     rmake_prepare
     rmake_write_config "$LABEL" "$SUPPORT_LABEL $LABEL $DEVEL_LABEL"
+    # the argv sampler: a pattern file of the password and the bus key lines
+    # (0600, in the container's /tmp), its positive control, then the sampler
+    # runs until the scan at the end
+    rmake_secret_pattern "$SCRATCH/pattern" "$REPO_PWFILE" "$RMAKE_BUS_DIR" || die "no password or bus key pattern"
+    printf 'canary-%s-%s\n' "$RANDOM" "$RANDOM" > "$SCRATCH/canary"
+    rmake_argv_control "$SCRATCH/canary" || die "the argv scanner missed a canary"
+    rmake_sampler_start "$SCRATCH/pattern" "$SCRATCH/argv.hits"
     rmake_start || { rmake_dump_logs; die "rMake did not start"; }
+    bound=$(rmake_check_bus_bind 127.0.0.1) || die "the message bus is not bound to 127.0.0.1 only ($bound)"
+    log "message bus bound to $bound:${RMAKE_BUS_PORT:-50900} only"
     started=1
 }
 
@@ -209,6 +226,10 @@ for name in "${names[@]}"; do
 done
 
 if [ -n "$built_any" ]; then
+    rmake_sampler_stop
+    n=$(sort -u "$SCRATCH/argv.hits" | wc -l | tr -d ' ')
+    log "rMake processes with the repository password or a bus private key in argv: $n"
+    [ "$n" = 0 ] || { sort -u "$SCRATCH/argv.hits" | sed 's/^/build-source: argv leak: /' >&2; die "the repository password or a bus private key is in a process's argv"; }
     n=$(rmake_scan_secret)
     log "repository password or bus private key found in rMake's logs, files and job database: $n"
     [ "$n" = 0 ] || die "the repository password or a bus private key is in rMake's files"

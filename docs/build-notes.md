@@ -1066,7 +1066,13 @@ baseline.
    cook as root). Unchanged recipe plus a binary built from the latest source
    that has no `:rpm` component: log `skip: zlib-ng-compat=2.3.3 already built
    from 2.3.3-2 (2.3.3-2-1)`, build nothing, exit 0 without starting rMake.
-2. Otherwise rMake starts (server and one node as root, `lib/rmake.sh`). Whenever the
+2. Otherwise rMake starts (server and one node as root, `lib/rmake.sh`, which
+   sources rMake's `extra/rmake-host.sh`, the start-up and check library that
+   rMake's end-to-end driver uses too). Before it starts, an argv sampler
+   begins to watch for any process with the repository password or a bus
+   private key in its argv (after a positive control with a canary), and once
+   the node is registered the message bus must listen on 127.0.0.1:50900 and
+   nowhere else (`/proc/net/tcp` and `tcp6`). Whenever the
    recipe state is `commit` (the tracked recipe differs from the label's, not
    only a recipe new to the label) it is first built from the recipe file in a
    dry run, which uses only rMake's internal repository: a source count on the
@@ -1078,7 +1084,10 @@ baseline.
 4. `rmake build zlib-ng-compat=localhost@bootstrap:fc45`, `rmake commit`. The
    label must then hold a binary built from that source.
 5. The repository password, and the private keys of rMake's message bus, must
-   be in none of rMake's logs, files or databases.
+   be in none of rMake's logs, files or databases, and the sampler must have
+   seen none of them in the argv of any process (the log says `rMake processes
+   with the repository password or a bus private key in argv: 0`; a hit prints
+   pid and command name only).
 
 The message bus uses mutual TLS. `rmake_write_config` makes a CA and the server,
 node (CN `source-node`) and client certificates with rMake's
@@ -1086,7 +1095,10 @@ node (CN `source-node`) and client certificates with rMake's
 CA there is reused, never replaced) and writes `messageBusCert`, `messageBusKey`
 and `messageBusCA` into the server, node and client configurations. The server
 and node files belong to the `rmake` user, which both daemons become before they
-read their keys. `rmake_scan_secret` also counts the base64 lines of every bus
+read their keys. `lib/rmake.sh` holds only Warren's names and paths; the
+certificates, configuration writers, node wait and scans are in rMake's
+`extra/rmake-host.sh`, so the checkout in `RMAKE_SRC` must have that file (the
+script stops with a message when it is missing). `rmake_scan_secret` also counts the base64 lines of every bus
 key (`rmake-bus-certs key-pattern`) and fails when there are none. See rMake's
 `docs/message-bus-tls.md`.
 

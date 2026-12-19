@@ -3,8 +3,9 @@ private keys in rMake's logs and job databases, and the build stage in
 build-source.sh fails on a hit.  rmake_write_config makes the bus certificates
 and writes the settings into the three configurations.
 
-The function scans three hardcoded directories, so the test rewrites them to
-temporary ones in a copy of the library.  The password is a generated dummy,
+The scan (rMake's extra/rmake-host.sh, sourced by lib/rmake.sh) reads the
+directories in RMAKE_SCAN_DIRS, which the tests point at temporary ones; a
+test pins the default to the three real directories.  The password is a generated dummy,
 kept only in a 0600 file and in memory; nothing here prints or passes it on
 a command line.  The bus keys are real throwaway keys made by rMake's
 commands/rmake-bus-certs (RMAKE_SRC, default /rmake, the rMake checkout in the
@@ -27,8 +28,7 @@ BASH = "/bin/bash" if os.path.exists("/bin/bash") else "bash"
 pytestmark = pytest.mark.skipif(
     not os.path.exists(BUS_CMD),
     reason="the rMake checkout (RMAKE_SRC, /rmake) is not mounted")
-REAL_DIRS = {"/var/log/rmake": "log", "/srv/rmake": "srv",
-             "/var/lib/rmake": "lib"}
+REAL_DIRS = ["/var/log/rmake", "/srv/rmake", "/var/lib/rmake"]
 
 
 def bus_cmd(*args):
@@ -56,14 +56,7 @@ def env(tmp_path):
     fd = os.open(str(pwfile), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(pw)
-    text = open(LIB).read()
-    for real, name in REAL_DIRS.items():
-        assert real in text, "rmake_scan_secret no longer scans %s" % real
-        text = text.replace(real, str(tmp_path / name))
-    for real in REAL_DIRS:
-        assert real not in text
-    lib = tmp_path / "rmake.sh"
-    lib.write_text(text)
+    lib = LIB
     # a clean tree: a log and a database without the password
     (tmp_path / "log" / "rmake-node.log").write_text("job started\n")
     # the bus certificates, outside the scanned directories and the scratch
@@ -84,7 +77,9 @@ def scan_env(tmp_path):
     return {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
             "SCRATCH": str(tmp_path / "scratch"),
             "REPO_PWFILE": str(tmp_path / "pw"),
-            "RMAKE_SRC": RMAKE_SRC, "RMAKE_BUS_DIR": str(tmp_path / "bus")}
+            "RMAKE_SRC": RMAKE_SRC, "RMAKE_BUS_DIR": str(tmp_path / "bus"),
+            "RMAKE_SCAN_DIRS": " ".join(str(tmp_path / d)
+                                        for d in ("log", "srv", "lib"))}
 
 
 def scan_proc(tmp_path, lib):
@@ -210,8 +205,12 @@ def stage(tmp_path, lib):
     helpers = extract('/^die()/p;/^log()/p')
     block = extract('/^if \\[ -n "\\$built_any" \\]; then/,/^fi$/p')
     assert "rmake_scan_secret" in block and "die" in block
+    assert "rmake_sampler_stop" in block and "argv.hits" in block
     script = tmp_path / "stage.sh"
-    script.write_text('set -u\nsource "%s"\n%s\nbuilt_any=1\n%s' %
+    # the sampler runs in the real stage; here it is a stub and the hits file
+    # is whatever the test planted
+    script.write_text('set -u\nsource "%s"\n%s\nrmake_sampler_stop() { :; }\n'
+                      ': >> "$SCRATCH/argv.hits"\nbuilt_any=1\n%s' %
                       (lib, helpers, block))
     return script
 
@@ -237,6 +236,104 @@ def test_build_stage_fails_on_a_leak(env, plant):
     assert r.returncode != 0
     assert "the repository password or a bus private key is in rMake's files" in r.stderr
     assert "BEGIN" not in r.stderr and "BEGIN" not in r.stdout
+
+
+def test_build_stage_fails_on_an_argv_hit(env):
+    tmp_path, pw, lib = env
+    (tmp_path / "scratch" / "argv.hits").write_text("4242:rmake-node\n"
+                                                    "4242:rmake-node\n")
+    r = run_stage(tmp_path, stage(tmp_path, lib))
+    assert r.returncode != 0
+    assert "rMake processes with the repository password or a bus private key in argv: 1" in r.stdout
+    assert "argv leak: 4242:rmake-node" in r.stderr
+    assert "in a process's argv" in r.stderr
+
+
+def test_build_stage_reports_zero_argv_hits(env):
+    tmp_path, pw, lib = env
+    r = run_stage(tmp_path, stage(tmp_path, lib))
+    assert r.returncode == 0, r.stderr
+    assert "in argv: 0" in r.stdout
+
+
+def test_default_scan_directories_are_the_three_real_ones():
+    r = subprocess.run([BASH, "-c", 'source "$1"; printf "%s" "$RMAKE_SCAN_DIRS"',
+                        "x", LIB], env={"PATH": "/usr/bin:/bin",
+                                        "RMAKE_SRC": RMAKE_SRC},
+                       capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == REAL_DIRS
+
+
+def test_build_source_does_not_take_the_scan_directories_from_the_environment():
+    text = open(BUILD).read()
+    assert text.index("unset RMAKE_SCAN_DIRS") < text.index('. "$HERE/lib/rmake.sh"')
+
+
+def test_library_is_a_clear_error_without_the_shared_file(tmp_path):
+    r = subprocess.run([BASH, "-c", 'source "$1"', "x", LIB],
+                       env={"PATH": "/usr/bin:/bin", "RMAKE_SRC": str(tmp_path)},
+                       capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL)
+    assert r.returncode != 0
+    assert "extra/rmake-host.sh is missing" in r.stderr
+
+
+# -- the bus bind check and the argv sampler of the source stage --------------
+
+def test_start_rmake_runs_the_sampler_and_the_bind_check():
+    text = open(BUILD).read()
+    body = text[text.index("start_rmake() {"):text.index("# wait_job")]
+    order = [body.index(s) for s in (
+        "rmake_secret_pattern", "rmake_argv_control", "rmake_sampler_start",
+        "rmake_start ", "rmake_check_bus_bind 127.0.0.1")]
+    assert order == sorted(order)
+    assert "message bus bound to" in body
+    assert "rmake_sampler_stop" in text[text.index("cleanup() {"):text.index("trap cleanup")]
+
+
+def test_argv_sampler_finds_a_canary_process_through_the_library(tmp_path):
+    pat = tmp_path / "pattern"
+    pat.write_text("canary-warren-sampler\n")
+    out = tmp_path / "hits"
+    script = ('source "$1"; rmake_sampler_start "$2" "$3"\n'
+              'bash -c \'exec -a "$0" sleep 5\' "$CANARY" & p=$!\n'
+              'sleep 1.5; rmake_sampler_stop; echo $p; kill $p; true')
+    r = subprocess.run([BASH, "-c", script, "x", LIB, str(pat), str(out)],
+                       env={"PATH": "/usr/bin:/bin", "RMAKE_SRC": RMAKE_SRC,
+                            "CANARY": "canary-warren-sampler"},
+                       capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "%s:sleep" % r.stdout.split()[0] in out.read_text().split()
+
+
+def bind_check(port):
+    return subprocess.run([BASH, "-c", 'source "$1"; rmake_check_bus_bind 127.0.0.1 "$2"',
+                           "x", LIB, str(port)],
+                          env={"PATH": "/usr/bin:/bin", "RMAKE_SRC": RMAKE_SRC},
+                          capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+
+
+def test_bus_bind_check_through_the_library():
+    import socket
+    s = socket.socket()
+    s.bind(("0.0.0.0", 0))
+    s.listen(1)
+    port = s.getsockname()[1]
+    try:
+        r = bind_check(port)
+        assert r.returncode != 0 and r.stdout.startswith("open ")
+        s.close()
+        s = socket.socket()
+        s.bind(("127.0.0.1", port))
+        s.listen(1)
+        r = bind_check(port)
+        assert (r.returncode, r.stdout) == (0, "127.0.0.1\n")
+    finally:
+        s.close()
 
 
 # -- rmake_write_config ----------------------------------------------------

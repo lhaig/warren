@@ -2,6 +2,8 @@
 import os
 import subprocess
 
+import pytest
+
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(HERE, "build-source.sh")
 BASH = "/bin/bash" if os.path.exists("/bin/bash") else "bash"
@@ -46,6 +48,11 @@ def test_usage_and_bad_mode(tmp_path):
 
 def test_no_tls_opt_out_and_no_password_on_a_command_line():
     text = open(SCRIPT).read() + open(os.path.join(HERE, "lib", "rmake.sh")).read()
+    # the password is written by rMake's shared start-up library
+    shared = os.path.join(os.environ.get("RMAKE_SRC") or "/rmake", "extra", "rmake-host.sh")
+    if not os.path.exists(shared):
+        pytest.skip("the rMake checkout (RMAKE_SRC, /rmake) is not mounted")
+    text += open(shared).read()
     low = text.lower()
     for bad in ("--no-verify", "verify=false", "-k ", "--insecure", "sslverify",
                 "tlsverify", "verify_off"):
