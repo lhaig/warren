@@ -210,7 +210,7 @@ done
 
 if [ -n "$built_any" ]; then
     n=$(rmake_scan_secret)
-    log "repository password found in rMake's logs, files and job database: $n"
-    [ "$n" = 0 ] || die "the repository password is in rMake's files"
+    log "repository password or bus private key found in rMake's logs, files and job database: $n"
+    [ "$n" = 0 ] || die "the repository password or a bus private key is in rMake's files"
 fi
 log "done in $((SECONDS - total_start))s"

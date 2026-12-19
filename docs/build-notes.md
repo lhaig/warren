@@ -1077,7 +1077,18 @@ baseline.
    recipe checks its pinned SHA-256 before extracting.
 4. `rmake build zlib-ng-compat=localhost@bootstrap:fc45`, `rmake commit`. The
    label must then hold a binary built from that source.
-5. The repository password must be in none of rMake's logs, files or databases.
+5. The repository password, and the private keys of rMake's message bus, must
+   be in none of rMake's logs, files or databases.
+
+The message bus uses mutual TLS. `rmake_write_config` makes a CA and the server,
+node (CN `source-node`) and client certificates with rMake's
+`commands/rmake-bus-certs` in `$SCRATCH/buscerts` (0700, keys 0600; an existing
+CA there is reused, never replaced) and writes `messageBusCert`, `messageBusKey`
+and `messageBusCA` into the server, node and client configurations. The server
+and node files belong to the `rmake` user, which both daemons become before they
+read their keys. `rmake_scan_secret` also counts the base64 lines of every bus
+key (`rmake-bus-certs key-pattern`) and fails when there are none. See rMake's
+`docs/message-bus-tls.md`.
 
 **Build requirements** come from `localhost@bootstrap:fc45` (runtime capsules),
 `localhost@bootstrap:fc45-devel` (gcc, make, binutils, glibc-devel, cmake and

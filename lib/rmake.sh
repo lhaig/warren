@@ -10,12 +10,20 @@
 # The password goes into 0600 files only, written with builtins: never into
 # argv, a log or the job database.
 #
+# The message bus needs mutual TLS.  rmake_write_config makes (or reuses) the
+# bus CA and certificates with rMake's commands/rmake-bus-certs in
+# $RMAKE_BUS_DIR (default $SCRATCH/buscerts: not below an rMake directory the
+# scan reads, not $SCRATCH/rmake) and writes messageBusCert, messageBusKey
+# and messageBusCA into all three configurations.  The server and node keys
+# belong to the rmake user, which both processes become before they read them.
+#
 #   rmake_prepare       reset the server state and install chroothelper
-#   rmake_write_config  rmakerc, serverrc, noderc in $SCRATCH
+#   rmake_write_config  bus certificates; rmakerc, serverrc, noderc in $SCRATCH
 #   rmake_start         server, then node; waits until the node is registered
 #   rmake CMD ARGS...   the client against that server
 #   rmake_stop          both, and any leftover chroot mounts
-#   rmake_scan_secret   count the places the password is found (0 expected)
+#   rmake_scan_secret   count the places the password or a bus private key
+#                       is found (0 expected)
 
 RMAKE_NODE_NAME=${RMAKE_NODE_NAME:-source-node}
 RMAKE_SERVER_PID=
@@ -48,12 +56,43 @@ rmake_prepare() {
     find /etc/conary -name Makefile -delete
 }
 
-# rmake_write_config LABEL ILP: the client, server and node configuration.
-# LABEL is the build label (commits go there), ILP the install label path.
+# rmake_bus_cmd ARGS...: rMake's certificate script; it prints only paths
+rmake_bus_cmd() {
+    python3 "$RMAKE_SRC/commands/rmake-bus-certs" "$@" >/dev/null
+}
+
+# rmake_bus_certs: the bus CA (an existing one in $RMAKE_BUS_DIR is reused,
+# never replaced), and the server, node and client certificates from it.  The
+# directory, server and node files go to rmake: both daemons read their keys
+# after they dropped from root to that user.  The CA key and the client key
+# stay root's.
+rmake_bus_certs() {
+    RMAKE_BUS_DIR=${RMAKE_BUS_DIR:-$SCRATCH/buscerts}
+    local d=$RMAKE_BUS_DIR
+    if [ ! -f "$d/ca.crt" ] || [ ! -f "$d/ca.key" ]; then
+        rmake_bus_cmd ca "$d" || { rmake_log "cannot make the bus CA in $d"; return 1; }
+    fi
+    rmake_bus_cmd server "$d" && rmake_bus_cmd node "$d" "$RMAKE_NODE_NAME" &&
+        rmake_bus_cmd client "$d" cli || { rmake_log "cannot make the bus certificates in $d"; return 1; }
+    chown rmake:rmake "$d" "$d/ca.crt" "$d/server.crt" "$d/server.key" "$d/$RMAKE_NODE_NAME.crt" "$d/$RMAKE_NODE_NAME.key" ||
+        return 1
+}
+
+# rmake_bus_settings FILE NAME: the bus settings, certificate NAME (server,
+# the node's name or cli) of $RMAKE_BUS_DIR; paths only
+rmake_bus_settings() {
+    printf 'messageBusCert      %s\nmessageBusKey       %s\nmessageBusCA        %s\n' \
+        "$RMAKE_BUS_DIR/$2.crt" "$RMAKE_BUS_DIR/$2.key" "$RMAKE_BUS_DIR/ca.crt" >> "$1"
+}
+
+# rmake_write_config LABEL ILP: the bus certificates, and the client, server
+# and node configuration.  LABEL is the build label (commits go there), ILP
+# the install label path.
 rmake_write_config() {
     local label=$1 ilp=$2 pw hostport
     pw=$(<"$REPO_PWFILE")
     [ -n "$pw" ] || { rmake_log "$REPO_PWFILE is empty"; return 1; }
+    rmake_bus_certs || return 1
     hostport=${REPO_URL#https://}
     hostport=${hostport%%/*}
     (
@@ -74,6 +113,7 @@ name                Warren rMake
 contact             warren@example.invalid
 RC
         printf 'user                localhost admin %s\n' "$pw" >> "$SCRATCH/rmakerc"
+        rmake_bus_settings "$SCRATCH/rmakerc" cli
         # the internal repository and proxy are rMake's own (LOCAL); the proxy
         # is the TLS client of the hosted repository and may contact only it
         cat > "$SCRATCH/serverrc" <<RC
@@ -92,6 +132,7 @@ proxyAllowedUpstreams $hostport
 trustedCerts        $REPO_CA
 RC
         printf 'reposUser           localhost admin %s\n' "$pw" >> "$SCRATCH/serverrc"
+        rmake_bus_settings "$SCRATCH/serverrc" server
         cat > "$SCRATCH/noderc" <<RC
 rmakeUrl            unix:///var/lib/rmake/socket
 buildDir            /var/rmake
@@ -100,6 +141,7 @@ lockDir             /var/lib/rmake
 slots               1
 name                $RMAKE_NODE_NAME
 RC
+        rmake_bus_settings "$SCRATCH/noderc" "$RMAKE_NODE_NAME"
     )
 }
 
@@ -177,13 +219,24 @@ rmake_stop() {
     umount -R /var/rmake/chroots 2>/dev/null || true
 }
 
-# rmake_scan_secret: how many files of rMake's directories, rows of its
-# SQLite databases and /tmp files below $SCRATCH other than the 0600
-# configuration hold the repository password.  Prints the count.
+# rmake_scan_secret: how many files of rMake's directories and rows of its
+# SQLite databases hold the repository password or the base64 lines of a bus
+# private key (rmake-bus-certs key-pattern).  Prints the count.  Fails, with
+# nothing on stdout, when there is no key material to look for: a zero from
+# an empty pattern would prove nothing.
 rmake_scan_secret() {
-    local pat n=0 f c
+    local pat kp n=0 f c
     pat=$(mktemp "$SCRATCH/pattern.XXXXXX")
+    kp=$(mktemp "$SCRATCH/keypattern.XXXXXX")
     printf '%s\n' "$(<"$REPO_PWFILE")" > "$pat"
+    if ! python3 "$RMAKE_SRC/commands/rmake-bus-certs" key-pattern \
+            "${RMAKE_BUS_DIR:-$SCRATCH/buscerts}" "$kp" >/dev/null; then
+        rm -f "$pat" "$kp"
+        rmake_log "no bus key material to scan for"
+        return 1
+    fi
+    cat "$kp" >> "$pat"
+    rm -f "$kp"
     c=$(grep -rlaF -f "$pat" -- /var/log/rmake /srv/rmake /var/lib/rmake 2>/dev/null | grep -c . || true)
     n=$((n + c))
     while IFS= read -r f; do
