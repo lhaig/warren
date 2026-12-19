@@ -36,6 +36,7 @@ def test_hold_row_exits_nonzero_before_any_commit(tmp_path):
         "s:source=%s/1.0-2\ns=%s/1.0-2-1\n" % (label, label))
     # no rpm among the files: the source-built name is held
     (boot / "stub-ls.txt").write_text("1.0.tar.gz\ns.recipe\n/usr/lib/x\n")
+    (boot / "stub-epochs.txt").write_text("s\t1.0\t0\n")
 
     work = tmp_path / "work"
     work.mkdir()

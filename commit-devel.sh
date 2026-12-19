@@ -88,9 +88,13 @@ rq_label "$REPO_LABEL" > "$BOOT/rq-devel.txt"
 # (the Conary version has no Fedora release, so the rpm file names of the
 # sources are compared too: a release-only re-pin is a change)
 repo_conary rq --ls --install-label "$REPO_LABEL" > "$BOOT/rq-devel-files.txt"
-if python3 "$HERE/capsule_state.py" verify "$MANIFEST" "$REPO_LABEL" < "$BOOT/rq-devel.txt" > /dev/null 2>&1 &&
+# (and rpm file names carry no epoch either: the :rpm troveinfo does)
+HOME=$BOOT/home PYTHONPATH=$SRC python3 "$HERE/capsule_epochs.py" "$REPO_LABEL" --rq "$BOOT/rq-devel.txt" \
+    > "$BOOT/rq-devel-epochs.txt" || die "cannot read the capsule epochs of $REPO_LABEL"
+if python3 "$HERE/capsule_state.py" verify "$MANIFEST" "$REPO_LABEL" --epochs "$BOOT/rq-devel-epochs.txt" \
+        < "$BOOT/rq-devel.txt" > /dev/null 2>&1 &&
     ! python3 "$HERE/capsule_state.py" plan "$MANIFEST" "$REPO_LABEL" --files "$BOOT/rq-devel-files.txt" \
-        < "$BOOT/rq-devel.txt" | grep -qv 'skip$'; then
+        --epochs "$BOOT/rq-devel-epochs.txt" < "$BOOT/rq-devel.txt" | grep -qv 'skip$'; then
     log "$REPO_LABEL already holds the $(wc -l < "$MANIFEST") toolchain capsules"
     exit 0
 fi

@@ -31,12 +31,14 @@ repo_conary() {
 '''
 
 ENTRIES = [manifest.Entry("glibc-devel", "0", "2.44", "3.fc45", "aarch64", SHA),
-           manifest.Entry("make", "0", "4.4.1", "X.fc45", "aarch64", SHA)]
+           manifest.Entry("make", "1", "4.4.1", "X.fc45", "aarch64", SHA)]
 
 
-def run_script(tmp_path, runtime_release, devel_files=None):
+def run_script(tmp_path, runtime_release, devel_files=None, epochs=None):
     """Run commit-devel.sh; the devel label holds ENTRIES, whose glibc-devel
-    rpm file name is replaced by devel_files[name] where given."""
+    rpm file name is replaced by devel_files[name] where given; epochs is the
+    stub's capsule_epochs.py output (default: the manifest's epochs; False:
+    the stub fails)."""
     w = script_copy(tmp_path, "commit-devel.sh", STUB_REPO)
     (w / "devel").mkdir()
     manifest.write_manifest(ENTRIES, str(w / "devel" / "manifest-devel.tsv"))
@@ -55,6 +57,12 @@ def run_script(tmp_path, runtime_release, devel_files=None):
         files.append((devel_files or {}).get(e.name, manifest.filename(e)))
     (boot / "stub-rq-devel.txt").write_text("".join(rq))
     (boot / "stub-ls-devel.txt").write_text("\n".join(files) + "\n")
+    if epochs is None:
+        epochs = "".join("%s\t%s\t%s\n" % (e.name,
+                                             capsules.conary_version(e.version),
+                                             e.epoch) for e in ENTRIES)
+    if epochs is not False:
+        (boot / "stub-epochs.txt").write_text(epochs)
 
     stubs = tmp_path / "stubs"
     stubs.mkdir()
@@ -103,3 +111,24 @@ def test_label_holds_manifest_takes_skip(tmp_path):
     assert "already holds the 2 toolchain capsules" in p.stderr
     assert "dnf" not in calls
     assert "repo_cvc" not in calls
+
+
+def test_epoch_only_change_is_not_skipped(tmp_path):
+    # same Conary versions and rpm file names; only make's epoch differs
+    p, calls = run_script(
+        tmp_path, "3.fc45",
+        epochs="glibc-devel\t2.44\t0\nmake\t4.4.1\t0\n")
+    assert "already holds" not in p.stderr
+    assert p.returncode != 0
+    assert "dnf download failed" in p.stderr
+    assert "capsule_epochs localhost@bootstrap:fc45-devel" in calls
+    assert "repo_cvc" not in calls
+
+
+def test_failing_epochs_query_stops_the_stage(tmp_path):
+    # no stub-epochs.txt: the stub capsule_epochs.py exits 3
+    p, calls = run_script(tmp_path, "3.fc45", epochs=False)
+    assert p.returncode != 0
+    assert "already holds" not in p.stderr
+    assert "cannot read the capsule epochs" in p.stderr
+    assert "dnf" not in calls and "repo_cvc" not in calls

@@ -43,8 +43,15 @@ repo_conary rq --labels > "$RQ"
 # Fedora release, so a release-only bump is seen by the file name only
 FILES=$BOOT/rq-files.txt
 repo_conary rq --ls > "$FILES"
+# and the rpm epochs (neither the Conary version nor the file names carry them)
+EPOCHS=$BOOT/rq-epochs.txt
+read_epochs() {
+    HOME=$BOOT/home PYTHONPATH=$SRC python3 "$HERE/capsule_epochs.py" "$REPO_LABEL" --rq "$RQ" > "$EPOCHS" ||
+        { echo "commit-capsules: cannot read the capsule epochs of $REPO_LABEL" >&2; exit 1; }
+}
+read_epochs
 PLAN=$BOOT/plan.tsv
-python3 "$STATE" plan "$MANIFEST" "$REPO_LABEL" --files "$FILES" \
+python3 "$STATE" plan "$MANIFEST" "$REPO_LABEL" --files "$FILES" --epochs "$EPOCHS" \
     --source-built "$HERE/source-built.txt" < "$RQ" > "$PLAN"
 # hold: a source-built name whose manifest version moved on; never overwrite the
 # source recipe with a capsule
@@ -128,6 +135,7 @@ done < "$PLAN"
 echo "commit-capsules: $done_n cooked, $skipped skipped"
 
 repo_conary rq --labels > "$RQ"
-python3 "$STATE" verify "$MANIFEST" "$REPO_LABEL" < "$RQ" ||
+read_epochs
+python3 "$STATE" verify "$MANIFEST" "$REPO_LABEL" --epochs "$EPOCHS" < "$RQ" ||
     { echo "commit-capsules: the label does not match the manifest" >&2; exit 1; }
 echo "commit-capsules: done in $(($(date +%s) - START))s"
