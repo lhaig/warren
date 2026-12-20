@@ -90,6 +90,23 @@ esac
 '''
 
 
+def host_stubs(tmp_path):
+    """(BOOT, PATH stub directory) for a hosted run: the files and tools the
+    script checks before it reaches rMake are stubs."""
+    boot = tmp_path / "boot"
+    boot.mkdir()
+    (tmp_path / "rmake" / "rmake").mkdir(parents=True)
+    for f in ("ca.crt", "pw"):
+        (tmp_path / f).write_text("x\n")
+    return boot, stub_tools(tmp_path, {
+        "id": "echo 0",
+        "awk": "echo 0000000000200000",
+        "getent": "exit 0",
+        "stat": "echo %d:%d" % (os.getuid(), os.getgid()),
+        "setpriv": 'while [ "$1" != env ]; do shift; done; exec "$@"',
+    })
+
+
 def hosted_run(tmp_path, tools_at):
     """build-source.sh in hosted mode, up to rmake_write_config (the stub
     library exits 7 there); the files it needs are stubs."""
@@ -101,18 +118,7 @@ def hosted_run(tmp_path, tools_at):
     (w / "lib" / "rmake.sh").write_text(STUB_RMAKE_LIB)
     cs = w / "commit-source.sh"
     cs.write_text(STUB_COMMIT_SOURCE)
-    boot = tmp_path / "boot"
-    boot.mkdir()
-    (tmp_path / "rmake" / "rmake").mkdir(parents=True)
-    for f in ("ca.crt", "pw"):
-        (tmp_path / f).write_text("x\n")
-    stubs = stub_tools(tmp_path, {
-        "id": "echo 0",
-        "awk": "echo 0000000000200000",
-        "getent": "exit 0",
-        "stat": "echo %d:%d" % (os.getuid(), os.getgid()),
-        "setpriv": 'while [ "$1" != env ]; do shift; done; exec "$@"',
-    })
+    boot, stubs = host_stubs(tmp_path)
     log = tmp_path / "test.log"
     p, _ = run_copy(
         w, "build-source.sh", boot, [tmp_path], REPO_MODE="hosted",
@@ -138,3 +144,207 @@ def test_hosted_stops_when_the_tools_are_only_on_rmake_support(tmp_path):
     assert TOOLS in p.stderr and "commit-tools.sh" in p.stderr
     assert "prep-hosted" not in p.stderr
     assert "rmake_write_config" not in log
+
+
+# ---- STAGE=1 and STAGE=2: the toolchain labels, against a stub rMake ----
+
+STAGE1_ILP = ("localhost@warren:tools localhost@warren:1-stage1 "
+              "localhost@bootstrap:fc45 localhost@bootstrap:fc45-devel")
+STAGE2_ILP = "localhost@warren:tools localhost@warren:1-stage1 localhost@bootstrap:fc45"
+BUILT_TROVES = "gmp=6.3.0-1-1\n  gmp:runtime=6.3.0-1-1\n  gmp:devel=6.3.0-1-1\n"
+RECIPE = "class Gmp(AutoPackageRecipe):\n    version = '6.3.0'\n"
+CAPSULE_RECIPE = "class Gmp(CapsuleRecipe):\n    version = '6.3.0'\n"
+STUB_STAGE_LIB = r'''
+RMAKE_BUS_DIR=/nonexistent
+rmake_prepare() { :; }
+rmake_stop() { :; }
+rmake_sampler_stop() { :; }
+rmake_sampler_start() { : > "$2"; }
+rmake_secret_pattern() { :; }
+rmake_argv_control() { :; }
+rmake_start() { echo "rmake_start" >> "$TEST_LOG"; }
+rmake_check_bus_bind() { echo 127.0.0.1; }
+rmake_dump_logs() { :; }
+rmake_scan_secret() { echo 0; }
+rmake_write_config() { echo "rmake_write_config $*" >> "$TEST_LOG"; }
+rmake() {
+    echo "rmake $*" >> "$TEST_LOG"
+    case $1 in
+    build) echo "${3%%=*}" > "$TEST_LOG.built"; echo "Created job 7" ;;
+    poll) echo "poll ok" ;;
+    query) case "$*" in *--troves*) cat "$STUB_INFO" ;; *) echo "State: Built" ;; esac ;;
+    changeset) : > "$3" ;;
+    commit) cat "$TEST_LOG.built" >> "$TEST_LOG.done"; echo "committed" ;;
+    esac
+}
+'''
+STUB_STAGE_COMMIT_SOURCE = r'''#!/bin/bash
+echo "commit-source $* [label $REPO_LABEL]" >> "$TEST_LOG"
+case $1 in
+rq) case "$*" in
+    *"$TOOLS_AT"*) echo "conary=$TOOLS_AT/1-1-1"; echo "conary-policy=$TOOLS_AT/1-1-1" ;;
+    *--troves*) cat "$STUB_POST_TROVES" ;;
+    esac ;;
+recipe-state) echo "$STUB_STATE" ;;
+decision)
+    if [ -n "$STUB_DECISION" ]; then printf '%s\tx\n' "$STUB_DECISION"
+    elif grep -qx "$2" "$TEST_LOG.done" 2>/dev/null; then printf 'skip\tbuilt\n'
+    else printf 'build\tx\n'; fi ;;
+showcs) case "$*" in *--capsules*) cat "$STUB_CAPS" ;; *) cat "$STUB_TROVES" ;; esac ;;
+capsule-files) cat "$STUB_POST_CAPS" ;;
+esac
+'''
+
+
+def stage_run(tmp_path, stage, listing, recipes=("gmp",), troves=BUILT_TROVES,
+              caps="", post_troves=BUILT_TROVES, post_caps="", state="unchanged", decision="", recipe_text=RECIPE,
+              write_list=True, **env):
+    """build-source.sh with STAGE=stage in hosted mode, every rMake and
+    repository call a stub that logs to $TEST_LOG."""
+    if os.getuid() == 0:
+        pytest.skip("the stub owner of /build must not be root")
+    w = script_copy(tmp_path, "build-source.sh", "", links=("source_state.py",))
+    (w / "lib" / "rmake.sh").write_text(STUB_STAGE_LIB)
+    (w / "commit-source.sh").write_text(STUB_STAGE_COMMIT_SOURCE)
+    if write_list:
+        (w / ("toolchain-stage%s.txt" % stage)).write_text(listing)
+    for n in recipes:
+        (w / "recipes" / n).mkdir(parents=True)
+        (w / "recipes" / n / (n + ".recipe")).write_text(recipe_text)
+    boot, stubs = host_stubs(tmp_path)
+    for f, text in (("info", open(os.path.join(
+            HERE, "tests", "fixtures", "rmake-installing.log")).read()),
+            ("troves", troves), ("caps", caps), ("ptroves", post_troves),
+            ("pcaps", post_caps), ("node.log", "Creating chroot\n")):
+        (tmp_path / f).write_text(text)
+    log = tmp_path / "test.log"
+    p, _ = run_copy(
+        w, "build-source.sh", boot, [tmp_path], REPO_MODE="hosted", STAGE=stage,
+        PATH="%s:%s" % (stubs, os.environ["PATH"]), RMAKE_SRC=str(tmp_path / "rmake"),
+        REPO_CA=str(tmp_path / "ca.crt"), REPO_PWFILE=str(tmp_path / "pw"),
+        RMAKE_NODE_LOG=str(tmp_path / "node.log"), TEST_LOG=str(log),
+        TOOLS_AT=TOOLS, STUB_STATE=state, STUB_DECISION=decision,
+        STUB_INFO=str(tmp_path / "info"), STUB_TROVES=str(tmp_path / "troves"),
+        STUB_CAPS=str(tmp_path / "caps"), STUB_POST_TROVES=str(tmp_path / "ptroves"),
+        STUB_POST_CAPS=str(tmp_path / "pcaps"), **env)
+    return p, log.read_text() if log.exists() else ""
+
+
+@pytest.mark.parametrize("stage, label, ilp", [
+    ("1", "localhost@warren:1-stage1", STAGE1_ILP),
+    ("2", "localhost@warren:1", STAGE2_ILP)])
+def test_stage_builds_and_commits_to_its_label(tmp_path, stage, label, ilp):
+    p, log = stage_run(tmp_path, stage, "gmp\n")
+    assert p.returncode == 0, p.stderr
+    assert "rmake_write_config %s %s\n" % (label, ilp) in log
+    assert "source: ILP %s" % ilp in p.stdout
+    assert "commit-source recipe-state gmp [label %s]" % label in log
+    assert "rmake build --no-watch gmp=%s" % label in log
+    assert "rmake commit 7" in log
+    # the build requirements per label, from the installing blocks
+    assert "source: buildreqs from 3 localhost@bootstrap:fc45" in p.stdout
+    assert "source: buildreqs from 2 localhost@warren:1-stage1" in p.stdout
+    assert "source: buildreqs from 2 localhost@warren:tools" in p.stdout
+
+
+@pytest.mark.parametrize("listing", ["gmp\nmake devel\n", "make devel\ngmp\n"])
+def test_stage_two_devel_package_uses_the_devel_label(tmp_path, listing):
+    # in both orders: the configuration is for the stage's runtime label even
+    # when a devel package is the first to build
+    p, log = stage_run(tmp_path, "2", listing, recipes=("gmp", "make"))
+    assert p.returncode == 0, p.stderr
+    # one rMake, configured once, for the runtime label
+    assert log.count("rmake_write_config") == 1
+    assert "rmake_write_config localhost@warren:1 " in log
+    for step in ("recipe-state make", "decision make"):
+        assert "commit-source %s [label localhost@warren:1-devel]" % step in log
+    assert "rmake build --no-watch make=localhost@warren:1-devel" in log
+    assert "rmake build --no-watch gmp=localhost@warren:1\n" in log
+    assert "commit-source recipe-state gmp [label localhost@warren:1]" in log
+
+
+def test_stage_refuses_an_rpm_component_before_the_commit(tmp_path):
+    capsule = "gmp=6.3.0-1-1\n  gmp:rpm=6.3.0-1-1\n"
+    p, log = stage_run(tmp_path, "1", "gmp\n", troves=capsule)
+    assert p.returncode == 1
+    assert "gmp:rpm" in p.stderr or "capsule" in p.stderr
+    assert "rmake build --no-watch gmp=" in log
+    assert "rmake commit" not in log
+    # the positive control: the same run with a clean job commits
+    p, log = stage_run(tmp_path / "ok", "1", "gmp\n")
+    assert p.returncode == 0 and "rmake commit 7" in log
+
+
+def test_stage_refuses_a_capsule_file_before_the_commit(tmp_path):
+    p, log = stage_run(tmp_path, "1", "gmp\n", caps="gmp-6.3.0-1.fc45.aarch64.rpm\n")
+    assert p.returncode == 1
+    assert "capsule" in p.stderr
+    assert "rmake commit" not in log
+
+
+@pytest.mark.parametrize("kw", [
+    {"post_troves": "gmp=6.3.0-1-1\n  gmp:rpm=6.3.0-1-1\n"},
+    {"post_caps": "gmp-6.3.0-1.fc45.aarch64.rpm\n"}])
+def test_stage_dies_when_the_label_holds_a_capsule_after_the_commit(tmp_path, kw):
+    # the job itself was clean; what the label holds after rmake commit is not
+    p, log = stage_run(tmp_path, "1", "gmp\n", **kw)
+    assert p.returncode == 1
+    assert "capsule" in p.stderr
+    assert "rmake commit 7" in log
+    # the positive control: without a capsule on the label the run is green
+    p, log = stage_run(tmp_path / "ok", "1", "gmp\n")
+    assert p.returncode == 0, p.stderr
+
+
+def test_stage_refuses_a_capsule_recipe(tmp_path):
+    p, log = stage_run(tmp_path, "1", "gmp\n", recipe_text=CAPSULE_RECIPE)
+    assert p.returncode == 1
+    assert "capsule recipe" in p.stderr
+    assert "rmake" not in log and "commit-source" not in log
+
+
+def test_stage_rerun_with_an_unchanged_recipe_builds_and_commits_nothing(tmp_path):
+    p, log = stage_run(tmp_path, "1", "gmp\n", decision="skip")
+    assert p.returncode == 0, p.stderr
+    assert "source: gmp: recipe unchanged on localhost@warren:1-stage1" in p.stdout
+    assert "source: skip:" in p.stdout
+    assert "commit-source decision gmp" in log
+    for later in ("rmake build", "rmake commit", "commit-source commit",
+                  "rmake_write_config", "rmake_start"):
+        assert later not in log
+
+
+def test_stage_dies_for_a_name_without_a_recipe_before_anything_starts(tmp_path):
+    p, log = stage_run(tmp_path, "1", "gmp\nmpfr\n", recipes=("gmp",))
+    assert p.returncode == 1
+    assert "mpfr" in p.stderr and "recipes/mpfr/mpfr.recipe" in p.stderr
+    assert log == ""
+
+
+@pytest.mark.parametrize("listing, write", [("", True), ("# only comments\n", True),
+                                            ("", False)])
+def test_stage_with_an_empty_or_absent_list_builds_nothing(tmp_path, listing, write):
+    p, log = stage_run(tmp_path, "1", listing, write_list=write)
+    assert p.returncode == 0, p.stderr
+    assert "source: stage 1: toolchain-stage1.txt lists no package; nothing to build" in p.stdout
+    assert log == ""
+
+
+def test_unknown_stage_exits_2(tmp_path):
+    r = run(tmp_path, str(tmp_path), REPO_MODE="hosted", STAGE="3")
+    assert r.returncode == 2 and "STAGE" in r.stderr
+
+
+def test_stage_in_local_mode_logs_and_exits_0(tmp_path):
+    r = run(tmp_path, str(tmp_path), REPO_MODE="local", STAGE="1")
+    assert r.returncode == 0, r.stderr
+    assert "stage 1" in r.stdout and "--repo local" in r.stdout
+    assert not (tmp_path / "calls").exists()
+
+
+def test_the_unstaged_path_keeps_the_fc45_label_and_list(tmp_path):
+    p, log = hosted_run(tmp_path, TOOLS)
+    assert p.returncode == 7, p.stderr
+    assert ("rmake_write_config localhost@bootstrap:fc45 %s localhost@bootstrap:fc45 "
+            "localhost@bootstrap:fc45-devel\n" % TOOLS) in log
+    assert "ILP" not in p.stdout

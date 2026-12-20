@@ -169,3 +169,100 @@ def test_cli_query_status_and_require_build(tmp_path, capsys):
     assert source_state.main(["require-build", "hosted", "zlib-ng-compat",
                               "2.3.3-2-1"]) == 0
     assert source_state.main(["require-build", "local", "zlib-ng-compat", ""]) == 0
+
+
+# ---- the toolchain stages (build-source.sh with STAGE=1 or 2) ----
+
+def test_stage_config_labels_and_install_label_path():
+    assert source_state.stage_config("1") == (
+        "toolchain-stage1.txt", "localhost@warren:1-stage1",
+        "localhost@warren:tools localhost@warren:1-stage1 "
+        "localhost@bootstrap:fc45 localhost@bootstrap:fc45-devel")
+    assert source_state.stage_config("2") == (
+        "toolchain-stage2.txt", "localhost@warren:1",
+        "localhost@warren:tools localhost@warren:1-stage1 "
+        "localhost@bootstrap:fc45")
+    with pytest.raises(ValueError):
+        source_state.stage_config("3")
+
+
+def test_stage_list_runtime_is_the_default_and_devel_is_stage_two_only():
+    text = "# order\nmake devel  # build only\ngmp\nmpfr runtime\n"
+    assert source_state.read_stage_list(text, "2") == [
+        ("make", "localhost@warren:1-devel"), ("gmp", "localhost@warren:1"),
+        ("mpfr", "localhost@warren:1")]
+    assert source_state.read_stage_list("gmp\n", "1") == [
+        ("gmp", "localhost@warren:1-stage1")]
+    for text, stage in (("make devel\n", "1"), ("gmp other\n", "2"),
+                        ("gmp devel extra\n", "2"), ("gmp\ngmp\n", "1"),
+                        ("bad/name\n", "1")):
+        with pytest.raises(ValueError):
+            source_state.read_stage_list(text, stage)
+
+
+def test_the_tracked_stage_lists_parse_and_name_recipes_that_exist():
+    # the lists are comments only until the recipes exist (task 12.3); a name
+    # on one must have its recipe
+    for stage in ("1", "2"):
+        path = os.path.join(HERE, source_state.stage_config(stage)[0])
+        text = open(path).read() if os.path.exists(path) else ""
+        for name, _ in source_state.read_stage_list(text, stage):
+            assert os.path.exists(os.path.join(HERE, "recipes", name, name + ".recipe"))
+
+
+CAPSULE_TROVES = "glibc=2.43-1-1\n  glibc:rpm=2.43-1-1\n"
+BUILT_TROVES = "glibc=2.43-2-1\n  glibc:runtime=2.43-2-1\n  glibc:devel=2.43-2-1\n"
+
+
+def test_refuse_capsules_on_an_rpm_component_or_a_capsule_file():
+    source_state.refuse_capsules("glibc", BUILT_TROVES, "")
+    with pytest.raises(ValueError, match="rpm"):
+        source_state.refuse_capsules("glibc", CAPSULE_TROVES, "")
+    # the same component listed at top level, not indented under its package
+    with pytest.raises(ValueError, match="rpm"):
+        source_state.refuse_capsules("glibc", "glibc:rpm=2.43-1-1\n", "")
+    # a trove list without :rpm that still lists a capsule file
+    with pytest.raises(ValueError, match="capsule"):
+        source_state.refuse_capsules("glibc", BUILT_TROVES,
+                                     "glibc-2.43-1.fc45.aarch64.rpm\n")
+    # no troves at all proves nothing
+    with pytest.raises(ValueError, match="empty"):
+        source_state.refuse_capsules("glibc", "\n", "")
+
+
+def test_recipe_is_capsule():
+    cap = "class Zlib(CapsuleRecipe):\n    version = '1'\n"
+    qual = "class Zlib(recipe.CapsuleRecipe):\n    version = '1'\n"
+    src = "class Zlib(AutoPackageRecipe):\n    version = '1'\n"
+    assert source_state.recipe_is_capsule(cap)
+    assert source_state.recipe_is_capsule(qual)
+    assert not source_state.recipe_is_capsule(src)
+
+
+def test_buildreq_labels_counts_the_installing_blocks_only():
+    text = open(os.path.join(HERE, "tests", "fixtures",
+                             "rmake-installing.log")).read()
+    # an Erase line and the lines after the last block are not requirements
+    assert source_state.buildreq_labels(text) == {
+        "localhost@bootstrap:fc45": 3, "localhost@warren:tools": 2,
+        "localhost@warren:1-stage1": 2}
+    assert source_state.buildreq_labels("no blocks here\n") == {}
+
+
+def test_cli_stage_commands(tmp_path, capsys):
+    lst = tmp_path / "l.txt"
+    lst.write_text("gmp\nmake devel\n")
+    assert source_state.main(["stage-config", "2"]) == 0
+    assert capsys.readouterr().out.split("\t")[1] == "localhost@warren:1"
+    assert source_state.main(["stage-list", "2", str(lst)]) == 0
+    assert capsys.readouterr().out == (
+        "gmp\tlocalhost@warren:1\nmake\tlocalhost@warren:1-devel\n")
+    # an absent list is an empty one
+    assert source_state.main(["stage-list", "1", str(tmp_path / "none")]) == 0
+    assert capsys.readouterr().out == ""
+    assert source_state.main(["stage-list", "9", str(lst)]) == 1
+    tr = tmp_path / "t"
+    tr.write_text(CAPSULE_TROVES)
+    assert source_state.main(["refuse-capsules", "glibc", str(tr)]) == 1
+    tr.write_text(BUILT_TROVES)
+    assert source_state.main(["refuse-capsules", "glibc", str(tr)]) == 0

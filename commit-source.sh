@@ -10,6 +10,9 @@
 #                                        and capsule recipe removed)
 #   commit-source.sh decision NAME       -> build|skip TAB reason
 #   commit-source.sh rq ARGS...          conary rq ARGS...
+#   commit-source.sh showcs FILE ARGS... conary showcs FILE ARGS...
+#   commit-source.sh capsule-files NAME  the capsule files (rpm names) of NAME on
+#                                        REPO_LABEL, none for a source build
 #
 # Environment: BOOT (a scratch directory in the container's /tmp), REPO_MODE=
 # hosted, REPO_URL, REPO_CA, REPO_PWFILE, REPO_LABEL (default
@@ -24,14 +27,17 @@ cmd=${1:-}
 [ $# -eq 0 ] || shift
 name=${1:-}
 case $cmd in
-recipe-state | commit | decision)
+recipe-state | commit | decision | capsule-files)
     [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || { echo "usage: $0 $cmd NAME" >&2; exit 2; }
     ;;
-rq) ;;
-*) echo "usage: $0 recipe-state|commit|decision NAME | rq ARGS..." >&2; exit 2 ;;
+rq | showcs) ;;
+*) echo "usage: $0 recipe-state|commit|decision|capsule-files NAME | rq ARGS... | showcs FILE ARGS..." >&2; exit 2 ;;
 esac
 RECIPE=$HERE/recipes/${name:-none}/${name:-none}.recipe
-[ "$cmd" = rq ] || [ -f "$RECIPE" ] || { echo "commit-source: no $RECIPE" >&2; exit 2; }
+case $cmd in
+rq | showcs) ;;
+*) [ -f "$RECIPE" ] || { echo "commit-source: no $RECIPE" >&2; exit 2; } ;;
+esac
 
 repo_init
 repo_probe
@@ -86,5 +92,13 @@ decision)
     ;;
 rq)
     repo_conary rq "$@"
+    ;;
+showcs)
+    repo_conary showcs "$@"
+    ;;
+capsule-files)
+    repo_conary changeset "$name=$REPO_LABEL" "$BOOT/label.ccs" >&2
+    repo_conary showcs "$BOOT/label.ccs" --capsules --ls
+    rm -f "$BOOT/label.ccs"
     ;;
 esac

@@ -40,8 +40,23 @@
 # work/repo-vm/admin-password into 0600 files in a scratch directory of the
 # container, never into argv or a log.
 #
-# Environment: REPO_MODE, REPO_URL, DISTRO (/distro), RMAKE_SRC (/rmake),
-# SRC (/src), POLICY (/policy), RMAKE_BUILD_TIMEOUT (seconds, default 1800).
+# Toolchain stages (STAGE=1 or STAGE=2, default unset: the fc45 path above):
+# the same flow builds the recipes of toolchain-stage1.txt or
+# toolchain-stage2.txt (NAME [runtime|devel] per line, build order, '#'
+# comments; a list that is absent or has no name builds nothing) and commits
+# each to a Warren label instead of localhost@bootstrap:fc45:
+#   STAGE=1  localhost@warren:1-stage1  ILP: tools 1-stage1 fc45 fc45-devel
+#   STAGE=2  localhost@warren:1 (runtime) or localhost@warren:1-devel (a name
+#            declared devel); ILP: tools 1-stage1 fc45
+# A listed name without recipes/NAME/NAME.recipe, or with a capsule recipe,
+# stops the script before anything starts.  Before `rmake commit` the job's
+# changeset is checked, and after it the label: an :rpm component or a capsule
+# file on either is fatal (source_state.py refuse-capsules).  rMake's tools
+# check for the stage-2 build root is a separate task.
+#
+# Environment: STAGE, REPO_MODE, REPO_URL, DISTRO (/distro), RMAKE_SRC (/rmake),
+# SRC (/src), POLICY (/policy), RMAKE_BUILD_TIMEOUT (seconds, default 1800),
+# RMAKE_NODE_LOG (default /var/log/rmake/rmake-node.log).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -53,8 +68,18 @@ esac
 [ $# -eq 1 ] || { echo "usage: $0 WORKDIR" >&2; exit 2; }
 [ -d "$1" ] || { echo "no directory $1" >&2; exit 2; }
 
+STAGE=${STAGE:-}
+case $STAGE in
+"" | 1 | 2) ;;
+*) echo "build-source: STAGE must be 1 or 2, not '$STAGE'" >&2; exit 2 ;;
+esac
+
 if [ "$(python3 "$HERE/source_state.py" mode "$REPO_MODE")" = skip ]; then
-    echo "source: --repo local builds no source packages; group-bootstrap keeps the zlib-ng-compat capsule"
+    if [ -n "$STAGE" ]; then
+        echo "source: --repo local builds no stage $STAGE packages; the toolchain labels exist on the hosted repository only"
+    else
+        echo "source: --repo local builds no source packages; group-bootstrap keeps the zlib-ng-compat capsule"
+    fi
     exit 0
 fi
 
@@ -73,6 +98,30 @@ LABEL=localhost@bootstrap:fc45
 DEVEL_LABEL=localhost@bootstrap:fc45-devel
 TOOLS_LABEL=localhost@warren:tools
 BUILD_TIMEOUT=${RMAKE_BUILD_TIMEOUT:-1800}
+RMAKE_NODE_LOG=${RMAKE_NODE_LOG:-/var/log/rmake/rmake-node.log}
+ILP="$TOOLS_LABEL $LABEL $DEVEL_LABEL"
+
+# a stage: its list, its build label and install label path, and the label of
+# each package; nothing is checked against the repository or started here
+declare -A name_label
+names=()
+if [ -n "$STAGE" ]; then
+    cfg=$(python3 "$HERE/source_state.py" stage-config "$STAGE") || die "no configuration for stage $STAGE"
+    IFS=$'\t' read -r STAGE_LIST LABEL ILP <<< "$cfg"
+    listing=$(python3 "$HERE/source_state.py" stage-list "$STAGE" "$HERE/$STAGE_LIST") || die "cannot read $STAGE_LIST"
+    while IFS=$'\t' read -r n l; do
+        [ -z "$n" ] || { names+=("$n"); name_label[$n]=$l; }
+    done <<< "$listing"
+    if [ "${#names[@]}" -eq 0 ]; then
+        log "stage $STAGE: $STAGE_LIST lists no package; nothing to build"
+        exit 0
+    fi
+    for n in "${names[@]}"; do
+        [ -f "$HERE/recipes/$n/$n.recipe" ] || die "stage $STAGE: $n is listed in $STAGE_LIST but has no recipe $HERE/recipes/$n/$n.recipe"
+        python3 "$HERE/source_state.py" refuse-capsule-recipe "$HERE/recipes/$n/$n.recipe" || die "stage $STAGE: $n is a capsule recipe"
+    done
+fi
+CONFIG_LABEL=$LABEL
 
 [ "$(id -u)" = 0 ] || die "run as root (devenv/run-rmake --root)"
 capeff=$(awk '/^CapEff:/ {print $2}' /proc/self/status)
@@ -120,8 +169,10 @@ as_owner() {
 }
 csrc() { as_owner bash "$HERE/commit-source.sh" "$@"; }
 
-mapfile -t names < <(python3 "$HERE/source_state.py" names "$HERE/source-built.txt")
-[ "${#names[@]}" -gt 0 ] || die "source-built.txt lists no package"
+if [ -z "$STAGE" ]; then
+    mapfile -t names < <(python3 "$HERE/source_state.py" names "$HERE/source-built.txt")
+    [ "${#names[@]}" -gt 0 ] || die "source-built.txt lists no package"
+fi
 
 # the build requirements that are not on the two bootstrap labels
 csrc rq conary conary-policy --install-label "$TOOLS_LABEL" > "$SCRATCH/tools.txt" 2> "$SCRATCH/tools.err" || true
@@ -136,7 +187,8 @@ started=
 start_rmake() {
     [ -z "$started" ] || return 0
     rmake_prepare
-    rmake_write_config "$LABEL" "$TOOLS_LABEL $LABEL $DEVEL_LABEL"
+    rmake_write_config "$CONFIG_LABEL" "$ILP"
+    [ -z "$STAGE" ] || log "ILP $ILP"
     # the argv sampler: a pattern file of the password and the bus key lines
     # (0600, in the container's /tmp), its positive control, then the sampler
     # runs until the scan at the end
@@ -167,6 +219,9 @@ job_of() { grep -oE 'Job [0-9]+|job [0-9]+|^[0-9]+$' "$1" | grep -oE '[0-9]+' | 
 built_any=
 for name in "${names[@]}"; do
     recipe=$HERE/recipes/$name/$name.recipe
+    # as_owner passes $LABEL at call time: recipe-state, commit, decision and
+    # rq follow the package's label (:1-devel for a devel package)
+    [ -z "$STAGE" ] || LABEL=${name_label[$name]}
     [ -f "$recipe" ] || die "no recipe $recipe"
     state=$(csrc recipe-state "$name") || die "cannot compare the recipe of $name with the label"
     if [ "$state" = unchanged ]; then
@@ -209,21 +264,49 @@ for name in "${names[@]}"; do
     wait_job "$job"
     build_secs=$((SECONDS - bstart))
     log "$name: built (job $job) in ${build_secs}s"
-    # the troves of the chroot, by label: where the build requirements came from
-    sed -n 's|^ *[A-Za-z0-9_.+-]*\(:[a-z]*\)\{0,1\}=\(localhost@[A-Za-z0-9._-]*:[A-Za-z0-9._-]*\)/.*|\2|p' "$SCRATCH/poll.out" |
-        sort | uniq -c | sed 's/^ */source: buildreqs from /; s/ \(localhost@\)/ \1/'
-    grep -q 'Creating chroot' /var/log/rmake/rmake-node.log || die "the job was Built but no chroot was created"
+    if [ -n "$STAGE" ]; then
+        # no capsule goes onto a Warren label.  `rmake query --troves` hides
+        # the components, so the check reads the job's changeset
+        rmake changeset "$job" "$SCRATCH/job.ccs" > /dev/null || die "rmake changeset of job $job failed"
+        chmod 0644 "$SCRATCH/job.ccs"
+        csrc showcs "$SCRATCH/job.ccs" --troves > "$SCRATCH/job.troves" || die "showcs of the job's changeset failed"
+        csrc showcs "$SCRATCH/job.ccs" --capsules --ls > "$SCRATCH/job.caps" || die "showcs --capsules of the job's changeset failed"
+        python3 "$HERE/source_state.py" refuse-capsules "$name" "$SCRATCH/job.troves" "$SCRATCH/job.caps" ||
+            die "$name: the job holds a capsule; nothing is committed"
+        rm -f "$SCRATCH/job.ccs"
+        # the troves of the chroot, by label: where the build requirements came from
+        rmake query "$job" --info --troves --logs > "$SCRATCH/job.info" 2>&1 || die "rmake query of job $job failed"
+        python3 "$HERE/source_state.py" buildreq-labels "$SCRATCH/job.info" | while IFS=$'\t' read -r n l; do
+            log "buildreqs from $n $l"
+        done
+    else
+        # the troves of the chroot, by label: where the build requirements came from
+        sed -n 's|^ *[A-Za-z0-9_.+-]*\(:[a-z]*\)\{0,1\}=\(localhost@[A-Za-z0-9._-]*:[A-Za-z0-9._-]*\)/.*|\2|p' "$SCRATCH/poll.out" |
+            sort | uniq -c | sed 's/^ */source: buildreqs from /; s/ \(localhost@\)/ \1/'
+    fi
+    grep -q 'Creating chroot' "$RMAKE_NODE_LOG" || die "the job was Built but no chroot was created"
     rmake commit "$job" -m "$name: build from source" > "$SCRATCH/commit.out" 2>&1 ||
         { cat "$SCRATCH/commit.out" >&2; die "rmake commit of job $job failed"; }
     sed 's/^/source: commit: /' "$SCRATCH/commit.out"
     log "$name: committed; rmake build time ${build_secs}s"
     built_any=1
+    if [ -n "$STAGE" ]; then
+        # the label must hold no capsule of this name: the troves and the capsule files
+        csrc rq "$name" --troves --install-label "$LABEL" > "$SCRATCH/label.troves" || die "cannot read $name from $LABEL"
+        csrc capsule-files "$name" > "$SCRATCH/label.caps" || die "cannot read the capsule files of $name on $LABEL"
+        python3 "$HERE/source_state.py" refuse-capsules "$name" "$SCRATCH/label.troves" "$SCRATCH/label.caps" ||
+            die "$name: $LABEL holds a capsule after the commit"
+    fi
 
     # the label now holds a binary built from this source, and not a capsule
     decision=$(csrc decision "$name") || die "cannot read $name from $LABEL"
     [ "${decision%%$'\t'*}" = skip ] || die "$name: the label holds no binary built from the latest source: $decision"
     log "$name: ${decision#*$'\t'}"
-    csrc rq "$name" --troves --install-label "$LABEL" | sed "s/^/source: label: /"
+    if [ -n "$STAGE" ]; then
+        sed "s/^/source: label: /" "$SCRATCH/label.troves"
+    else
+        csrc rq "$name" --troves --install-label "$LABEL" | sed "s/^/source: label: /"
+    fi
 done
 
 if [ -n "$built_any" ]; then

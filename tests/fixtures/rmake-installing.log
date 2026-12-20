@@ -1,0 +1,14 @@
+[12:00:01] [7] Creating chroot
+[12:00:02] [7] installing 1 of 3:
+    gmp-build-dep:rpm=localhost@bootstrap:fc45/6.3.0-1-1[is: aarch64]
+    make=localhost@bootstrap:fc45/4.4.1-1-1[is: aarch64]
+    make:rpm=localhost@bootstrap:fc45/4.4.1-1-1[is: aarch64]
+[12:00:09] [7] installing 2 of 3:
+    conary=localhost@warren:tools/2.0-1-1[is: aarch64]
+    conary:runtime=localhost@warren:tools/2.0-1-1[is: aarch64]
+    Erase old=localhost@warren:tools/1.0-1-1
+[12:00:15] [7] installing 3 of 3:
+    glibc:runtime=localhost@warren:1-stage1/2.43-1-1[is: aarch64]
+    glibc:devel=localhost@warren:1-stage1/2.43-1-1[is: aarch64]
+[12:00:20] [7] Running policy
+    notabuildreq=localhost@bootstrap:fc45/1-1-1

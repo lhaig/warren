@@ -270,9 +270,12 @@ A source-built trove gets the components Conary policy assigns
 
 **12.2, `build-source.sh`.**
 
-- Take a stage argument (`1` or `2`; default today's behaviour for the
-  existing `zlib-ng-compat`, `conary`, `conary-policy` builds, which stay on
-  `localhost@bootstrap:fc45`).
+- Take the stage from the environment variable `STAGE` (`1` or `2`; unset is
+  today's behaviour for the existing `zlib-ng-compat`, `conary`,
+  `conary-policy` builds, which stay on `localhost@bootstrap:fc45`). The
+  packages of a stage are listed in `toolchain-stage1.txt` and
+  `toolchain-stage2.txt`; a stage-2 package declared `devel` there goes to
+  `localhost@warren:1-devel`. Built in 12.2, see `docs/build-notes.md`.
 - Stage 1: `buildLabel localhost@warren:1-stage1`, ILP
   `localhost@warren:tools localhost@warren:1-stage1 localhost@bootstrap:fc45
   localhost@bootstrap:fc45-devel`.

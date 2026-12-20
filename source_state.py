@@ -17,6 +17,12 @@ component, a source build has not.  Input is the output of
   source_state.py query-status RC STDERR-FILE      -> ok|notfound|error
   source_state.py require-build MODE NAME FULL     -> exit 1 in hosted mode if FULL is empty
   source_state.py mode REPO_MODE                   -> run | skip
+  source_state.py stage-config STAGE               -> LIST TAB build label TAB install label path
+  source_state.py stage-list STAGE FILE            -> NAME TAB label, one per package
+  source_state.py refuse-capsules NAME TROVES [CAPSULE-LS] -> exit 1 on an :rpm component
+                                                      or a capsule file
+  source_state.py refuse-capsule-recipe RECIPE     -> exit 1 on a capsule recipe class
+  source_state.py buildreq-labels FILE             -> N TAB label of the chroot's troves
 """
 import ast
 import os
@@ -31,17 +37,124 @@ TROVE_RE = re.compile(r"^(?P<indent>\s*)(?P<name>[^=\s]+)="
 FULL_RE = re.compile(r"^(?P<up>[A-Za-z0-9._+~^]+)-(?P<src>\d+)-(?P<bld>\d+)\Z")
 
 
+def _lines(text):
+    """The lines of a list file without comments and blank lines."""
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line:
+            yield line
+
+
 def read_names(text):
     """Names of a source-built.txt: one per line, '#' starts a comment."""
     names = []
-    for raw in text.splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if not line:
-            continue
+    for line in _lines(text):
         if not NAME_RE.match(line):
             raise ValueError("bad name in the source-built list: %r" % line)
         names.append(line)
     return names
+
+
+TOOLS_LABEL = "localhost@warren:tools"
+FC45 = "localhost@bootstrap:fc45"
+FC45_DEVEL = "localhost@bootstrap:fc45-devel"
+STAGE1 = "localhost@warren:1-stage1"
+# stage -> (list file, build label, label of a package declared devel, install
+# label path).  Stage 2 leaves fc45-devel off; task 14.1 decides whether the
+# non-toolchain build requirements need it.
+STAGES = {
+    "1": ("toolchain-stage1.txt", STAGE1, None,
+          [TOOLS_LABEL, STAGE1, FC45, FC45_DEVEL]),
+    "2": ("toolchain-stage2.txt", "localhost@warren:1",
+          "localhost@warren:1-devel", [TOOLS_LABEL, STAGE1, FC45]),
+}
+
+
+def stage_config(stage):
+    """(list file, build label, install label path) of a stage."""
+    if stage not in STAGES:
+        raise ValueError("STAGE must be 1 or 2, not %r" % (stage,))
+    lst, label, _, ilp = STAGES[stage]
+    return lst, label, " ".join(ilp)
+
+
+def read_stage_list(text, stage):
+    """[(name, label)] of a toolchain-stageN.txt: ``NAME [runtime|devel]`` per
+    line, '#' starts a comment.  runtime (the default) is the stage's build
+    label, devel (stage 2 only) the build-only label."""
+    stage_config(stage)
+    _, label, devel, _ = STAGES[stage]
+    out = []
+    for line in _lines(text):
+        parts = line.split()
+        name = parts[0]
+        kind = parts[1] if len(parts) == 2 else "runtime"
+        if len(parts) > 2 or not NAME_RE.match(name):
+            raise ValueError("bad line in the stage %s list: %r" % (stage, line))
+        if kind == "devel" and devel:
+            out.append((name, devel))
+        elif kind == "runtime":
+            out.append((name, label))
+        else:
+            raise ValueError("%s: %r is not allowed in the stage %s list"
+                             % (name, kind, stage))
+        if sum(1 for n, _ in out if n == name) > 1:
+            raise ValueError("%s is listed twice in the stage %s list"
+                             % (name, stage))
+    return out
+
+
+def refuse_capsules(name, troves_text, capsule_ls_text=""):
+    """Raise ValueError when the troves of NAME (``--troves`` output) hold an
+    :rpm component or the capsule listing names a file: no capsule goes onto
+    a Warren label.  An empty trove list is an error too (it proves
+    nothing)."""
+    troves = parse_troves(troves_text)
+    if not troves:
+        raise ValueError("%s: the trove list is empty; cannot check for a "
+                         "capsule" % name)
+    for n, ver, comps in troves:
+        # a component listed at top level parses as a package named NAME:rpm
+        if "rpm" in comps or n.endswith(":rpm"):
+            raise ValueError("%s=%s has an :rpm component: a capsule is not "
+                             "allowed on a Warren label" % (n, ver))
+    if capsule_ls_text.strip():
+        raise ValueError("%s is a capsule (capsule files: %s)" % (
+            name, capsule_ls_text.split()[0]))
+
+
+def recipe_is_capsule(text):
+    """True when a class of the recipe derives from a *CapsuleRecipe."""
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.ClassDef):
+            for base in node.bases:
+                bname = getattr(base, "id", None) or getattr(base, "attr", "")
+                if bname.endswith("CapsuleRecipe"):
+                    return True
+    return False
+
+
+BLOCK_RE = re.compile(r"\binstalling(?: \d+ of \d+)?:\s*$")
+REQ_RE = re.compile(r"^\s+(?:Erase\s+)?[A-Za-z0-9_.+:-]+="
+                    r"(?P<label>[^/\s=]+)/")
+
+
+def buildreq_labels(text):
+    """{label: count} of the troves in the ``installing N of M:`` blocks of
+    ``rmake query JOB --info --troves --logs`` (an Erase line is no build
+    requirement)."""
+    counts = {}
+    in_block = False
+    for raw in text.splitlines():
+        if BLOCK_RE.search(raw):
+            in_block = True
+            continue
+        m = REQ_RE.match(raw) if in_block else None
+        if m is None:
+            in_block = False
+        elif not raw.lstrip().startswith("Erase"):
+            counts[m.group("label")] = counts.get(m.group("label"), 0) + 1
+    return counts
 
 
 def parse_troves(text):
@@ -212,6 +325,28 @@ def _main(argv):
                              "the label; run the source stage first\n"
                              % argv[2])
             return 1
+        return 0
+    if cmd == "stage-config" and len(argv) == 2:
+        print("\t".join(stage_config(argv[1])))
+        return 0
+    if cmd == "stage-list" and len(argv) == 3:
+        stage_config(argv[1])
+        text = _read(argv[2]) if os.path.exists(argv[2]) else ""
+        for name, label in read_stage_list(text, argv[1]):
+            print("%s\t%s" % (name, label))
+        return 0
+    if cmd == "refuse-capsules" and len(argv) in (3, 4):
+        refuse_capsules(argv[1], _read(argv[2]),
+                        _read(argv[3]) if len(argv) == 4 else "")
+        return 0
+    if cmd == "refuse-capsule-recipe" and len(argv) == 2:
+        if recipe_is_capsule(_read(argv[1])):
+            raise ValueError("%s is a capsule recipe: no capsule goes onto a "
+                             "Warren label" % argv[1])
+        return 0
+    if cmd == "buildreq-labels" and len(argv) == 2:
+        for label, n in sorted(buildreq_labels(_read(argv[1])).items()):
+            print("%d\t%s" % (n, label))
         return 0
     if cmd == "mode" and len(argv) == 2:
         print(mode_decision(argv[1]))

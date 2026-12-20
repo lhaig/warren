@@ -1167,6 +1167,53 @@ latest source. A release-only bump of the same upstream version
 is skipped too: the source build stays. A source-built name that has only its
 capsule on the label (`--repo local`) is planned like any other capsule.
 
+### The toolchain stages (STAGE=1, STAGE=2)
+
+`STAGE=1 build-source.sh WORKDIR` and `STAGE=2 build-source.sh WORKDIR` (hosted
+mode, the same container and checks as above) build the recipes of a list file
+and commit them to a Warren label instead of `localhost@bootstrap:fc45`. Unset
+`STAGE` is the zlib-ng-compat path above, unchanged. Any other value exits 2;
+with `--repo local` a staged run logs that and exits 0. `run-proof.sh` does not
+run a stage yet.
+
+| Label | Holds | Built by | Install label path of the build |
+|---|---|---|---|
+| `localhost@warren:tools` | conary, conary-policy | `commit-tools.sh` | |
+| `localhost@warren:1-stage1` | stage-1 toolchain, built against fc45 | `STAGE=1` | tools, 1-stage1, fc45, fc45-devel |
+| `localhost@warren:1` | stage-2 runtime packages | `STAGE=2` | tools, 1-stage1, fc45 |
+| `localhost@warren:1-devel` | stage-2 build-only packages | `STAGE=2`, names declared `devel` | as `:1` |
+
+(all `localhost@warren:`/`localhost@bootstrap:` labels are written in full in the
+configuration; `fc45` is `localhost@bootstrap:fc45`.) Only troves built from
+`recipes/` are on a Warren label: no capsule ever lands on one. Whether stage 2
+also needs `fc45-devel` for non-toolchain build requirements is decided with
+the stage-2 build-root check (task 14.1).
+
+The list files are `toolchain-stage1.txt` and `toolchain-stage2.txt`, in build
+order, one `NAME [runtime|devel]` per line, `#` starts a comment; `runtime`
+(the default) is the stage's label, `devel` (stage 2 only) is `:1-devel`. They
+are read by `source_state.py stage-list`, not by the reader of
+`source-built.txt`, which stays as it was. An absent list or one with no name
+builds nothing (logged, exit 0). A listed name without
+`recipes/NAME/NAME.recipe`, or whose recipe derives from `CapsuleRecipe`, stops
+the script before rMake starts.
+
+Per package the script sets the label first, so `recipe-state`, `commit`,
+`decision`, `rq` and `rmake build NAME=LABEL` all follow it; rMake is
+configured once, for the stage's runtime label (`rmake_write_config LABEL ILP`,
+`resolveTroves []`). A rerun with the recipe unchanged and a non-capsule binary
+built from the latest source commits nothing. The script logs `source: ILP ...`
+and, per build, `source: buildreqs from N LABEL` from the `installing N of M:`
+blocks of `rmake query JOB --info --troves --logs`.
+
+The capsule check: `rmake query --troves` drops components, so before
+`rmake commit` the script writes the job's changeset (`rmake changeset`) and
+reads it with `conary showcs --troves` (an `:rpm` component) and
+`showcs --capsules --ls` (rpm file names, listed for a capsule only). After the
+commit it checks the label the same way (`rq NAME --troves` and a changeset of
+the label's trove). A hit is fatal; so is a trove list that is empty, which
+would prove nothing.
+
 ## The devel label (commit-devel.sh)
 
 `devel/manifest-devel.tsv` is the one pinned list of the capsules on
