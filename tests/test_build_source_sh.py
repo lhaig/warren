@@ -247,6 +247,23 @@ def test_stage_builds_and_commits_to_its_label(tmp_path, stage, label, ilp):
     assert "source: buildreqs from 2 localhost@warren:tools" in p.stdout
 
 
+def test_stage_logs_the_job_troves_and_the_installing_blocks_only(tmp_path):
+    # the capture the parsers' fixtures are made from: the job's changeset
+    # listing and the installing blocks, and nothing else of the rMake log
+    p, _ = stage_run(tmp_path, "1", "gmp\n")
+    assert p.returncode == 0, p.stderr
+    out = p.stdout.splitlines()
+    assert "source: job troves: gmp=6.3.0-1-1" in out
+    assert "source: job troves:   gmp:devel=6.3.0-1-1" in out
+    assert ("source: job installing: [12:00:02] [7] installing 1 of 3:" in out)
+    assert ("source: job installing:     make=localhost@bootstrap:fc45/"
+            "4.4.1-1-1[is: aarch64]" in out)
+    assert len([l for l in out if l.startswith("source: job installing: ")]) == 11
+    assert "Creating chroot" not in p.stdout
+    assert "notabuildreq" not in p.stdout
+    assert "Running policy" not in p.stdout
+
+
 @pytest.mark.parametrize("listing", ["gmp\nmake devel\n", "make devel\ngmp\n"])
 def test_stage_two_devel_package_uses_the_devel_label(tmp_path, listing):
     # in both orders: the configuration is for the stage's runtime label even

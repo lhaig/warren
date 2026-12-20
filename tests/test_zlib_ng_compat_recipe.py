@@ -1,9 +1,11 @@
 """recipes/zlib-ng-compat/zlib-ng-compat.recipe: the pinned source and build."""
-import ast
 import os
 import re
 
 import pytest
+
+from recipe_ast import (attr, checksum_before_extraction, class_of,
+                        source_urls)
 
 RECIPE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                       "recipes", "zlib-ng-compat", "zlib-ng-compat.recipe")
@@ -23,19 +25,7 @@ def text():
 
 @pytest.fixture(scope="module")
 def cls(text):
-    tree = ast.parse(text)
-    classes = [n for n in tree.body if isinstance(n, ast.ClassDef)]
-    assert len(classes) == 1
-    return classes[0]
-
-
-def attr(cls, name):
-    for n in cls.body:
-        if (isinstance(n, ast.Assign) and len(n.targets) == 1
-                and isinstance(n.targets[0], ast.Name)
-                and n.targets[0].id == name):
-            return ast.literal_eval(n.value)
-    raise AssertionError("no class attribute " + name)
+    return class_of(text)
 
 
 def test_trove_name_and_version(cls):
@@ -51,11 +41,8 @@ def test_sha256_is_pinned(cls):
 
 
 def test_source_is_the_upstream_release_tarball(text):
-    urls = [ast.literal_eval(n.args[0]) for n in ast.walk(ast.parse(text))
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-            and n.func.attr == "addSource"]
-    assert urls == ["https://github.com/zlib-ng/zlib-ng/archive/refs/tags/"
-                    "%(version)s.tar.gz"]
+    assert source_urls(text) == [
+        "https://github.com/zlib-ng/zlib-ng/archive/refs/tags/%(version)s.tar.gz"]
 
 
 def test_compat_mode_is_on(text):
@@ -63,15 +50,7 @@ def test_compat_mode_is_on(text):
 
 
 def test_checksum_is_checked_before_extraction(text):
-    lines = [l.strip() for l in text.splitlines()]
-    check = [i for i, l in enumerate(lines)
-             if l.startswith("r.Run(") and "sha256sum -c" in l]
-    extract = [i for i, l in enumerate(lines)
-               if l.startswith("r.Run(") and "tar -x" in l]
-    assert len(check) == 1 and len(extract) == 1
-    assert check[0] < extract[0]
-    assert "%(sha256)s" in lines[check[0]]
-    assert "r.macros.sha256 = r.sha256" in lines
+    checksum_before_extraction(text)
 
 
 def test_libdir_follows_the_macro(text):
@@ -93,9 +72,7 @@ def test_clearbuildreqs_only_drops_the_defaults_for_the_explicit_list(text):
 
 
 def attr_names(text):
-    tree = ast.parse(text)
-    cls = [n for n in tree.body if isinstance(n, ast.ClassDef)][0]
-    return attr(cls, "buildRequires")
+    return attr(class_of(text), "buildRequires")
 
 
 def test_build_requires_names_the_toolchain_and_cmake(text):

@@ -1214,6 +1214,55 @@ commit it checks the label the same way (`rq NAME --troves` and a changeset of
 the label's trove). A hit is fatal; so is a trove list that is empty, which
 would prove nothing.
 
+#### kernel-headers (first package of stage 1)
+
+`recipes/kernel-headers/kernel-headers.recipe` is written by hand from the
+upstream tarball `linux-7.3.3.tar.xz` (kernel.org, v7.x; sha256
+`79c66dde...c764f3d1` from kernel.org's signed `sha256sums.asc`), the version of
+the fc45-devel capsule. Fedora builds its package from its own generated
+tarball, so Fedora's `sources` hash is no cross-check; Fedora's spec is a
+reference only. No patches. The recipe checks the hash before extraction.
+
+7.3.3's `make headers_install` still runs `rsync`, which neither fc45 nor
+fc45-devel has (nor perl, bison or flex, which the build does not need: it
+was run in a container with those four removed). So the recipe runs
+`make ARCH=arm64 headers` (gcc builds `fixdep` and `unifdef`; the asm headers
+use sh, awk and sed) and installs the `*.h` files of `usr/include` into
+`%(includedir)s` with `install -D`; the `.install` and `.*.cmd` files that
+`make headers` leaves are not copied.
+
+Result on `localhost@warren:1-stage1` (STAGE=1, 2026-12-20): source
+`kernel-headers:source=7.3.3-1`, binary `kernel-headers=7.3.3-1-1`, empty
+flavor, components `:devel` (the 996 headers) and `:supdoc`. There is no
+`:rpm` component. `:supdoc` is not intended: Conary's documentation policy
+took the 135 README, COPYING and ChangeLog files of the unpacked kernel tree
+into `/usr/share/doc/kernel-headers-7.3.3/`. The recipe was not changed after
+the source commit (a source count cannot be taken back); excluding them is a
+follow-up with the next source count.
+
+File list against the Fedora capsule: `source_state.py compare-files
+CAPSULE-LS SOURCE-LS` compares two `conary rq --ls` listings as sets of paths
+(a path with an entry below it is a directory and is dropped) and prints
+`missing:` and `extra:` lines and the counts; it exits 1 if a capsule file is
+missing. The same script compares gmp, mpfr and libmpc later.
+
+```
+conary rq kernel-headers=localhost@bootstrap:fc45-devel --ls    # 1049 lines, 53 directories
+conary rq kernel-headers=localhost@warren:1-stage1 --ls         # 1131 files
+capsule files 996, source files 1131, missing 0, extra 135
+```
+
+Missing: none, all 996 header paths of the capsule are in `:devel`. Extra: the
+135 `/usr/share/doc/kernel-headers-7.3.3/...` files of `:supdoc` described above;
+`:devel` alone matches the capsule exactly (996 against 996, no difference).
+
+The job's `rmake query --info --troves --logs` installing blocks and
+`showcs --troves` listing of this build are kept as
+`tests/fixtures/rmake-installing-kernel-headers.log` and
+`tests/fixtures/kernel-headers-job.troves`; the stage branch of
+`build-source.sh` logs them (`source: job installing:`, `source: job troves:`),
+and nothing else of the rMake log, before the secret scan.
+
 ## The devel label (commit-devel.sh)
 
 `devel/manifest-devel.tsv` is the one pinned list of the capsules on

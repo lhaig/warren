@@ -1,0 +1,70 @@
+# The Linux kernel's user-space API headers (kernel-headers), built from the
+# upstream release tarball for the Warren toolchain (stage 1).  Not generated:
+# written by hand for Warren, tracked by hand.  The same trove name as the
+# Fedora capsule, so that conary update replaces the capsule by name.
+#
+# Source: linux-7.3.3.tar.xz from kernel.org (cdn.kernel.org, v7.x), the
+# version of the fc45-devel capsule (kernel-headers 7.3.3).  The hash is the
+# one in kernel.org's PGP-signed sha256sums.asc.  Fedora builds its package
+# from its own generated tarball (kernel-headers-7.3.3.tar.xz), so Fedora
+# dist-git's "sources" hash cannot check this one; Fedora's spec is a
+# reference only.  Conary's source actions have no SHA-256 keyword, so the
+# recipe checks the pinned hash itself, before the tarball is extracted; a
+# mismatch fails the cook.  No patches.
+#
+# Built with `make ARCH=arm64 headers`, which sanitises include/uapi and
+# arch/arm64/include/uapi into usr/include of the source tree; the recipe
+# copies the .h files from there to %(includedir)s (/usr/include).  The
+# kernel's own `headers_install` target is not used: it runs rsync, which is
+# on neither localhost@bootstrap:fc45 nor :fc45-devel.  The build is
+# host tools only (gcc builds scripts/basic/fixdep and scripts/unifdef; the
+# generated asm headers use sh, awk and sed): no perl, bison or flex.  The
+# .install and .*.cmd bookkeeping files that `make headers` leaves beside the
+# headers are not copied (Fedora removes them too).
+# Only headers are installed, so the trove has no library and no runtime
+# files; docs/build-notes.md records its components.
+
+
+class KernelHeaders(CPackageRecipe):
+    name = 'kernel-headers'
+    version = '7.3.3'
+    sha256 = '79c66dde66cd96877fcde8f7d36aec946b1f423d2b97b5a7b1751b75c764f3d1'
+
+    # Build requirements by package name: the capsules' components are :rpm,
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  They are
+    # on localhost@bootstrap:fc45 (the runtime capsules), on
+    # localhost@bootstrap:fc45-devel (gcc, make, binutils, glibc-devel) and,
+    # for conary and conary-policy, which the cook in the chroot needs, on
+    # localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).
+    clearBuildReqs()
+    buildRequires = [
+        'gcc',
+        'glibc-devel',
+        'make',
+        'binutils',
+        'conary',
+        'conary-policy',
+        'python3',
+        'bash',
+        'coreutils',
+        'filesystem',
+        'findutils',
+        'gawk',
+        'grep',
+        'sed',
+        'tar',
+        'xz',
+        'diffutils',
+    ]
+
+    def setup(r):
+        r.macros.sha256 = r.sha256
+        # the tarball is not extracted by addSource
+        r.addSource('https://cdn.kernel.org/pub/linux/kernel/v7.x/'
+                    'linux-%(version)s.tar.xz')
+        r.Run("echo '%(sha256)s  linux-%(version)s.tar.xz' | sha256sum -c -")
+        r.Run('tar -xJf linux-%(version)s.tar.xz --strip-components=1')
+        r.Make('ARCH=arm64 headers')
+        r.Run('cd usr/include && find . -type f -name "*.h" | '
+              'while read f; do install -D -m 0644 "$f" '
+              '"%(destdir)s%(includedir)s/$f"; done')

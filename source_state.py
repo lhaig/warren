@@ -23,6 +23,10 @@ component, a source build has not.  Input is the output of
                                                       or a capsule file
   source_state.py refuse-capsule-recipe RECIPE     -> exit 1 on a capsule recipe class
   source_state.py buildreq-labels FILE             -> N TAB label of the chroot's troves
+  source_state.py installing-blocks FILE           -> the installing N of M: blocks only
+  source_state.py compare-files CAPSULE-LS SOURCE-LS -> missing:/extra: lines and
+                                                      counts; exit 1 if a capsule
+                                                      file is missing
 """
 import ast
 import os
@@ -139,22 +143,49 @@ REQ_RE = re.compile(r"^\s+(?:Erase\s+)?[A-Za-z0-9_.+:-]+="
                     r"(?P<label>[^/\s=]+)/")
 
 
+def installing_lines(text):
+    """[(line, is_header)] of the ``installing N of M:`` blocks of
+    ``rmake query JOB --info --troves --logs``: each header and the indented
+    lines below it, nothing else of the log."""
+    out = []
+    in_block = False
+    for raw in text.splitlines():
+        if BLOCK_RE.search(raw):
+            in_block = True
+            out.append((raw, True))
+        elif in_block and raw.strip() and raw[0].isspace():
+            out.append((raw, False))
+        else:
+            in_block = False
+    return out
+
+
 def buildreq_labels(text):
     """{label: count} of the troves in the ``installing N of M:`` blocks of
     ``rmake query JOB --info --troves --logs`` (an Erase line is no build
     requirement)."""
     counts = {}
-    in_block = False
-    for raw in text.splitlines():
-        if BLOCK_RE.search(raw):
-            in_block = True
-            continue
-        m = REQ_RE.match(raw) if in_block else None
-        if m is None:
-            in_block = False
-        elif not raw.lstrip().startswith("Erase"):
+    for raw, header in installing_lines(text):
+        m = None if header else REQ_RE.match(raw)
+        if m and not raw.lstrip().startswith("Erase"):
             counts[m.group("label")] = counts.get(m.group("label"), 0) + 1
     return counts
+
+
+def ls_files(text):
+    """The set of file paths of ``conary rq --ls`` output.  The listing has
+    directories as bare paths too: a path with an entry below it is a
+    directory and is dropped (an empty directory stays, as a path)."""
+    paths = {l.strip().rstrip("/") for l in text.splitlines() if l.strip()}
+    dirs = {p.rsplit("/", 1)[0] for p in paths if "/" in p}
+    return paths - dirs
+
+
+def compare_files(capsule_text, source_text):
+    """([missing], [extra]): the files of the capsule's listing that the
+    source build lacks, and the files the source build adds."""
+    cap, src = ls_files(capsule_text), ls_files(source_text)
+    return sorted(cap - src), sorted(src - cap)
 
 
 def parse_troves(text):
@@ -348,6 +379,22 @@ def _main(argv):
         for label, n in sorted(buildreq_labels(_read(argv[1])).items()):
             print("%d\t%s" % (n, label))
         return 0
+    if cmd == "installing-blocks" and len(argv) == 2:
+        for raw, _ in installing_lines(_read(argv[1])):
+            print(raw)
+        return 0
+    if cmd == "compare-files" and len(argv) == 3:
+        cap, src = _read(argv[1]), _read(argv[2])
+        if not ls_files(cap):
+            raise ValueError("the capsule listing is empty; nothing to compare")
+        missing, extra = compare_files(cap, src)
+        for p in missing:
+            print("missing: %s" % p)
+        for p in extra:
+            print("extra: %s" % p)
+        print("capsule files %d, source files %d, missing %d, extra %d" % (
+            len(ls_files(cap)), len(ls_files(src)), len(missing), len(extra)))
+        return 1 if missing else 0
     if cmd == "mode" and len(argv) == 2:
         print(mode_decision(argv[1]))
         return 0

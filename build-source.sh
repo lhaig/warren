@@ -279,6 +279,11 @@ for name in "${names[@]}"; do
         python3 "$HERE/source_state.py" buildreq-labels "$SCRATCH/job.info" | while IFS=$'\t' read -r n l; do
             log "buildreqs from $n $l"
         done
+        # the job's troves and the chroot's installing blocks, verbatim: the
+        # real output the parsers' fixtures are made from.  Only the blocks:
+        # the rest of the log is printed before the secret scan
+        sed 's/^/source: job troves: /' "$SCRATCH/job.troves"
+        python3 "$HERE/source_state.py" installing-blocks "$SCRATCH/job.info" | sed 's/^/source: job installing: /'
     else
         # the troves of the chroot, by label: where the build requirements came from
         sed -n 's|^ *[A-Za-z0-9_.+-]*\(:[a-z]*\)\{0,1\}=\(localhost@[A-Za-z0-9._-]*:[A-Za-z0-9._-]*\)/.*|\2|p' "$SCRATCH/poll.out" |

@@ -1,10 +1,10 @@
 # Packages built from source into localhost@warren:1-stage1 by
 # `STAGE=1 build-source.sh WORKDIR` (the toolchain, built against fc45), in
 # build order.  One `NAME` per line, recipes/NAME/NAME.recipe must exist;
-# '#' starts a comment.  No recipe exists yet (task 12.3), so the names stay
-# comments and the stage builds nothing:
+# '#' starts a comment.  kernel-headers has its recipe; the others have none
+# yet, so they stay comments:
 #
-# kernel-headers
+kernel-headers
 # gmp
 # mpfr
 # libmpc

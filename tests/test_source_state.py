@@ -266,3 +266,100 @@ def test_cli_stage_commands(tmp_path, capsys):
     assert source_state.main(["refuse-capsules", "glibc", str(tr)]) == 1
     tr.write_text(BUILT_TROVES)
     assert source_state.main(["refuse-capsules", "glibc", str(tr)]) == 0
+
+
+# ---- compare-files: the capsule's file list against the source build's ----
+
+CAPSULE_LS = """\
+/usr/include
+/usr/include/asm
+/usr/include/asm/a.h
+/usr/include/b.h
+
+/usr/include/linux/
+/usr/include/linux/c.h
+"""
+EMPTY_DIR_LS = "/usr/include/empty\n/usr/include/x.h\n"
+
+
+@pytest.mark.parametrize("capsule, source, missing, extra", [
+    # equal; directories (a path with entries below it), blank lines and
+    # a trailing slash do not matter
+    (CAPSULE_LS, "/usr/include/asm/a.h\n/usr/include/b.h\n"
+     "/usr/include/linux/c.h\n", [], []),
+    # a header the source build lacks, one it adds
+    (CAPSULE_LS, "/usr/include/asm/a.h\n/usr/include/b.h\n/usr/include/z.h\n",
+     ["/usr/include/linux/c.h"], ["/usr/include/z.h"]),
+    # a directory only in the source listing is not a file
+    ("/usr/include/b.h\n", "/usr/include/b.h\n/usr/include/d\n/usr/include/d/e.h\n",
+     [], ["/usr/include/d/e.h"]),
+    # an empty directory is compared as a path
+    (EMPTY_DIR_LS, "/usr/include/x.h\n", ["/usr/include/empty"], []),
+    # an empty source listing: everything is missing
+    ("/usr/include/b.h\n", "", ["/usr/include/b.h"], []),
+])
+def test_compare_files(capsule, source, missing, extra):
+    assert source_state.compare_files(capsule, source) == (missing, extra)
+
+
+def test_compare_files_cli_reports_and_exits_on_a_missing_file(tmp_path, capsys):
+    cap = tmp_path / "cap"
+    src = tmp_path / "src"
+    cap.write_text("/usr/include/a.h\n/usr/include/b.h\n")
+    src.write_text("/usr/include/a.h\n/usr/include/c.h\n")
+    assert source_state.main(["compare-files", str(cap), str(src)]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert "missing: /usr/include/b.h" in out
+    assert "extra: /usr/include/c.h" in out
+    assert "capsule files 2, source files 2, missing 1, extra 1" in out
+    # extra files alone are reported but are not a failure
+    cap.write_text("/usr/include/a.h\n")
+    assert source_state.main(["compare-files", str(cap), str(src)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "extra: /usr/include/c.h" in out
+    assert not [l for l in out if l.startswith("missing:")]
+    # an empty capsule listing proves nothing
+    cap.write_text("\n")
+    assert source_state.main(["compare-files", str(cap), str(src)]) == 1
+
+
+def test_installing_blocks_keeps_the_blocks_only(tmp_path, capsys):
+    text = open(os.path.join(HERE, "tests", "fixtures",
+                             "rmake-installing.log")).read()
+    lines = [l for l, _ in source_state.installing_lines(text)]
+    assert len(lines) == 11
+    assert lines[0].endswith("installing 1 of 3:")
+    assert not [l for l in lines if "notabuildreq" in l or "Creating" in l
+                or "Running policy" in l]
+    f = tmp_path / "info"
+    f.write_text(text)
+    assert source_state.main(["installing-blocks", str(f)]) == 0
+    assert capsys.readouterr().out.splitlines() == lines
+
+
+# ---- real output of the kernel-headers build (task 12.3) ----
+
+def fixture(name):
+    with open(os.path.join(HERE, "tests", "fixtures", name)) as f:
+        return f.read()
+
+
+def test_buildreq_labels_of_the_real_kernel_headers_job():
+    # five installing blocks of a real `rmake query JOB --info --troves --logs`
+    # (timestamps with a date, no job id, no flavor); 258 + 28 + 10 troves
+    text = fixture("rmake-installing-kernel-headers.log")
+    assert source_state.buildreq_labels(text) == {
+        "localhost@bootstrap:fc45": 258, "localhost@bootstrap:fc45-devel": 28,
+        "localhost@warren:tools": 10}
+    assert len([1 for _, h in source_state.installing_lines(text) if h]) == 5
+
+
+def test_real_job_troves_parse_and_hold_no_capsule():
+    text = fixture("kernel-headers-job.troves")
+    # the build count of an uncommitted job is 0.1
+    assert source_state.parse_troves(text) == [
+        ("kernel-headers", "7.3.3-1-0.1", {"devel", "supdoc"})]
+    source_state.refuse_capsules("kernel-headers", text)
+    with pytest.raises(ValueError):
+        source_state.refuse_capsules(
+            "kernel-headers", text + "  kernel-headers:rpm=7.3.3-1-0.1\n")
