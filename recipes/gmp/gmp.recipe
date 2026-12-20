@@ -1,0 +1,88 @@
+# GNU MP (gmp), built from the upstream release tarball for the Warren
+# toolchain (stage 1).  Not generated: written by hand for Warren, tracked by
+# hand.  The same trove name as the Fedora capsule, so that conary update
+# replaces the capsule by name.
+#
+# Source: gmp-6.3.0.tar.xz from ftp.gnu.org (gnu/gmp), the version of the
+# fc45 capsule (gmp 6.3.0).  gmplib.org serves the same file but refused an
+# automated download once (2026-12-20).  The SHA-256 below was computed from
+# the download; it is the same file as Fedora dist-git's (rpms/gmp, branch f45, file
+# "sources"), which lists the SHA512 e85a0dab...f29fd2 of gmp-6.3.0.tar.xz.
+# Conary's source actions have no SHA-256 keyword, so the recipe checks the
+# pinned hash itself, before the tarball is extracted; a mismatch fails the
+# cook.
+#
+# Built like Fedora 45's gmp (6.3.0-6.fc45), which is a reference for configure
+# flags only.  Differences:
+#   - CC='gcc -std=gnu17': gcc 15 and later default to C23, and gmp 6.3.0's
+#     configure compiler test (a K&R style "void g(){}" declaration) fails
+#     under C23 ("long long reliability test 1": no working compiler).
+#     Fedora fixes it with gmp-6.3.0-c23.patch (upstream gmp rev 8e7bb4ae7a18)
+#     to acinclude.m4 and then runs autoreconf; there is no autoconf on a
+#     capsule label, so the recipe selects the C standard instead.
+#   - no --enable-cxx: there is no gcc-c++ or libstdc++-devel capsule, so
+#     libgmpxx.so.4 and gmpxx.h are not built.
+#   - no --enable-fat (an x86 and powerpc option), no static library
+#     (--disable-static).
+#   - not applied: gmp-6.0.0-debuginfo.patch, gmp-intel-cet.patch,
+#     gmp-6.3.0-s390x-popcount.patch (other architectures),
+#     gmp-devel-arm64-pac-bti.patch (needs autoreconf; only adds PAC and BTI
+#     notes to the arm64 assembly), the gmp.h and gmp-mparam.h multilib
+#     wrappers, and the FIPS .hmac files (fipshmac).
+# Explicit --build and --host stop configure from tuning for the CPU of the
+# build host: it picks the generic aarch64 target (MPN_PATH "arm64 generic").
+# make check runs in the cook: a failing test fails the build.
+
+
+class Gmp(CPackageRecipe):
+    name = 'gmp'
+    version = '6.3.0'
+    sha256 = 'a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898'
+
+    # Build requirements by package name: the capsules' components are :rpm,
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  They are
+    # on localhost@bootstrap:fc45 (the runtime capsules), on
+    # localhost@bootstrap:fc45-devel (gcc, make, binutils, glibc-devel) and,
+    # for conary and conary-policy, which the cook in the chroot needs, on
+    # localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).
+    # m4:runtime is the m4 built from source (localhost@warren:1-stage1): no
+    # capsule has m4.
+    clearBuildReqs()
+    buildRequires = [
+        'm4:runtime',
+        'gcc',
+        'glibc-devel',
+        'make',
+        'binutils',
+        'conary',
+        'conary-policy',
+        'python3',
+        'bash',
+        'coreutils',
+        'filesystem',
+        'findutils',
+        'gawk',
+        'grep',
+        'sed',
+        'tar',
+        'xz',
+        'gzip',
+        'diffutils',
+    ]
+
+    def setup(r):
+        r.macros.sha256 = r.sha256
+        # the tarball is not extracted by addSource
+        r.addSource('https://ftp.gnu.org/gnu/gmp/gmp-%(version)s.tar.xz')
+        r.Run("echo '%(sha256)s  gmp-%(version)s.tar.xz' | sha256sum -c -")
+        r.Run('tar -xJf gmp-%(version)s.tar.xz --strip-components=1')
+        r.Configure('--build=aarch64-unknown-linux-gnu '
+                    '--host=aarch64-unknown-linux-gnu --disable-static '
+                    "CC='gcc -std=gnu17'")
+        r.Make()
+        r.Make('check')
+        r.MakeInstall()
+        # python3-pycryptodomex (a capsule python3 pulls into every chroot)
+        # requires rpm: gmp[aarch-64]; only the gmp capsule provided it, so
+        # the capsule was installed next to this trove.  Provide it here.
+        r.Provides('rpm: gmp[aarch-64]', '%(libdir)s/libgmp.so.10.5.0')

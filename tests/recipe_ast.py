@@ -39,3 +39,9 @@ def checksum_before_extraction(text):
     assert check[0] < extract[0]
     assert "%(sha256)s" in lines[check[0]]
     assert "r.macros.sha256 = r.sha256" in lines
+
+
+def code_of(text):
+    """The recipe's text without its comment lines."""
+    return "\n".join(l for l in text.splitlines()
+                     if not l.lstrip().startswith("#"))

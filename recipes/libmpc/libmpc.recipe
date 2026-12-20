@@ -1,0 +1,70 @@
+# GNU MPC (libmpc), built from the upstream release tarball for the Warren
+# toolchain (stage 1).  Not generated: written by hand for Warren, tracked by
+# hand.  The same trove name as the Fedora capsule (libmpc, on fc45-devel), so
+# that conary update replaces the capsule by name.
+#
+# Source: mpc-1.4.1.tar.xz from ftp.gnu.org (gnu/mpc), the version of the
+# fc45-devel capsule (libmpc 1.4.1).  The SHA-256 below was computed from the
+# download; it is the same file as Fedora dist-git's (rpms/libmpc, branch f45,
+# file "sources"), which lists the SHA512 cdfbe64e...a5b9 of mpc-1.4.1.tar.xz
+# (the .sig is not checkable here).  Conary's source actions have no SHA-256
+# keyword, so the recipe checks the pinned hash itself, before the tarball is
+# extracted; a mismatch fails the cook.  No patches.
+#
+# Configured like Fedora 45's libmpc (1.4.1-2.fc45): --disable-static, for
+# aarch64 with explicit --build and --host.  gmp and mpfr come from the source
+# troves on localhost@warren:1-stage1 (the components are named, so the capsules
+# on fc45, which have only a :rpm component, are not chosen).  make check runs
+# in the cook: a failing test fails the build.
+
+
+class Libmpc(CPackageRecipe):
+    name = 'libmpc'
+    version = '1.4.1'
+    sha256 = '91204cd32f164bd3b7c992d4a6a8ce6519511aadab30f78b6982d0bf8d73e931'
+
+    # Build requirements by package name: the capsules' components are :rpm,
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  They are
+    # on localhost@bootstrap:fc45 (the runtime capsules), on
+    # localhost@bootstrap:fc45-devel (gcc, make, binutils, glibc-devel) and,
+    # for conary and conary-policy, which the cook in the chroot needs, on
+    # localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).
+    clearBuildReqs()
+    buildRequires = [
+        'gmp:devel',
+        'gmp:devellib',
+        'gmp:lib',
+        'mpfr:devel',
+        'mpfr:devellib',
+        'mpfr:lib',
+        'gcc',
+        'glibc-devel',
+        'make',
+        'binutils',
+        'conary',
+        'conary-policy',
+        'python3',
+        'bash',
+        'coreutils',
+        'filesystem',
+        'findutils',
+        'gawk',
+        'grep',
+        'sed',
+        'tar',
+        'xz',
+        'gzip',
+        'diffutils',
+    ]
+
+    def setup(r):
+        r.macros.sha256 = r.sha256
+        # the tarball is not extracted by addSource
+        r.addSource('https://ftp.gnu.org/gnu/mpc/mpc-%(version)s.tar.xz')
+        r.Run("echo '%(sha256)s  mpc-%(version)s.tar.xz' | sha256sum -c -")
+        r.Run('tar -xJf mpc-%(version)s.tar.xz --strip-components=1')
+        r.Configure('--build=aarch64-unknown-linux-gnu '
+                    '--host=aarch64-unknown-linux-gnu --disable-static')
+        r.Make()
+        r.Make('check')
+        r.MakeInstall()

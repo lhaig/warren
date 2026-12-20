@@ -1263,6 +1263,140 @@ The job's `rmake query --info --troves --logs` installing blocks and
 `build-source.sh` logs them (`source: job installing:`, `source: job troves:`),
 and nothing else of the rMake log, before the secret scan.
 
+#### m4, gmp, mpfr, libmpc (stage 1, task 12.4)
+
+`toolchain-stage1.txt` lists `kernel-headers`, `m4`, `gmp`, `mpfr`, `libmpc` in
+that order. Each recipe is written by hand from the upstream tarball, pinned by
+a sha256 the recipe checks before extraction. The SHA-512 of every tarball was
+compared with Fedora dist-git's `sources` file (branch f45), which lists the
+same file:
+
+| Package | Version | Tarball | Fedora cross-check (rpms/..., f45) |
+|---|---|---|---|
+| m4 | 1.4.21 | ftp.gnu.org gnu/m4 `.tar.xz` | m4: SHA512 `efe5ec21...c829f7` |
+| gmp | 6.3.0 | gmplib.org download/gmp `.tar.xz` | gmp: SHA512 `e85a0dab...f29fd2` |
+| mpfr | 4.2.2 | www.mpfr.org `.tar.xz` (byte-identical to ftp.gnu.org gnu/mpfr) | mpfr: SHA512 `eb9e7f51...59a9` |
+| libmpc | 1.4.1 | ftp.gnu.org gnu/mpc `mpc-1.4.1.tar.xz` | libmpc: SHA512 `cdfbe64e...a5b9` |
+
+m4 is in neither fc45 nor fc45-devel; gmp's configure needs it (FR-8), so it is
+built first and gmp names `m4:runtime`. There is no gmp-devel, mpfr-devel or
+libmpc-devel capsule: the `-devel` files are compared with the upstream install.
+
+Configure: explicit `--build=` and `--host=aarch64-unknown-linux-gnu` (rMake's
+`r.Configure` adds no `--host` outside bootstrap mode, so there is no second
+flag), `--disable-static` (not m4: no library), mpfr also `--disable-assert`
+(Fedora's flags), no `--enable-cxx` (no gcc-c++ or libstdc++-devel capsule).
+gmp chose the generic
+target: `config.status` has `MPN_PATH=" arm64 generic"`, `CFLAGS='-O2 -pedantic
+-march=armv8-a'` (rehearsed in the container; the cook's own flags are Conary's).
+`make check` is an `r.Make('check')` step before the install, so a failing test
+fails the cook (rehearsal in the container: m4 314 pass, 68 skip, 0 fail; gmp 0
+fail; mpfr 198 pass).
+
+Patches: none. gmp 6.3.0's configure fails under gcc 15 and later (C23 is the
+default): "long long reliability test 1", no working compiler. Fedora's
+`gmp-6.3.0-c23.patch` (upstream gmp rev 8e7bb4ae7a18, `acinclude.m4`) needs
+autoreconf, which has no capsule, so the recipe passes `CC='gcc -std=gnu17'` to
+configure. Not applied from Fedora: the debuginfo, Intel CET and s390x patches,
+`gmp-devel-arm64-pac-bti.patch` (needs autoreconf; PAC and BTI notes only),
+the multilib `gmp.h` wrappers and the FIPS `.hmac` files. m4's
+`gnulib-posix_addchdir` patch also needs autoreconf and is not needed: the
+release's configure builds and passes `make check` unpatched.
+
+All four need `gzip` as a build requirement (Conary's `NormalizeInfoPages`
+compresses the info pages; without it the cook fails after the install, which
+the first dry run of m4 showed, before any source count was taken).
+
+Result on `localhost@warren:1-stage1` (STAGE=1, 2026-12-20), all with flavor
+`is: aarch64` and no `:rpm` component:
+
+| Trove | Source | Binary | Components |
+|---|---|---|---|
+| m4 | 1.4.21-1 | 1.4.21-1-1 | :runtime :doc :locale :supdoc |
+| gmp | 6.3.0-2 | 6.3.0-2-1 | :lib :devel :devellib :doc :supdoc |
+| mpfr | 4.2.2-1 | 4.2.2-1-1 | :lib :devel :devellib :doc :supdoc |
+| libmpc | 1.4.1-1 | 1.4.1-1-1 | :lib :devel :devellib :doc :supdoc |
+
+kernel-headers was skipped (no new source count) and a second run of the script
+commits nothing: every package logs `recipe unchanged` and `skip: NAME=VERSION
+already built from VERSION-1`. One source count per package was taken (m4 and
+gmp in the first run that got past its dry run, mpfr and libmpc in the next).
+The first mpfr dry run was lost to a stalled host (another project's docker
+compose job held the Docker VM at 12 cores; the build never got past
+compiling for 90 minutes and hit `RMAKE_BUILD_TIMEOUT`); a dry run costs no
+source count, and the rerun built mpfr in 511 s.
+
+Build requirements by label (`source: buildreqs from`): 260 from fc45, 28 from
+fc45-devel and 10 from tools in every build; from `localhost@warren:1-stage1`
+none for m4, 2 for gmp (m4, m4:runtime), 4 for mpfr (gmp and its three
+components) and 8 for libmpc (gmp and mpfr with their three each). The
+`gmp:lib`, `gmp:devel`, `gmp:devellib` (and for libmpc `mpfr:lib`, `mpfr:devel`,
+`mpfr:devellib`) the recipes name come from `localhost@warren:1-stage1`; the
+capsules have only a `:rpm` component, so naming components can never pick one.
+
+FINDING (fixed in gmp 6.3.0-2): the gmp capsule was in the chroots of the mpfr
+and libmpc builds next to the source `gmp:lib` (the `source: job installing:`
+blocks listed `gmp:rpm=localhost@bootstrap:fc45/6.3.0-1-1` and
+`gmp=...bootstrap:fc45` in block 3, with
+`gmp:lib=localhost@warren:1-stage1/6.3.0-1-1`). The sonames of the source and
+capsule match exactly (`soname: ELF64/libgmp.so.10(SysV aarch64)`), and gcc,
+cpp, coreutils, gawk, gnutls, nettle, mpfr:rpm and libmpc:rpm all require gmp by
+soname only. The one requirement that names the capsule is
+`python3-pycryptodomex:rpm` (3.24.2, in the chroot through python3):
+`rpm: gmp[aarch-64]`, which only the gmp capsule provided. `recipes/gmp/gmp.recipe`
+now has `r.Provides('rpm: gmp[aarch-64]', '%(libdir)s/libgmp.so.10.5.0')`;
+the second source count `gmp:source=6.3.0-2` built `gmp=6.3.0-2-1`, and
+`conary rq --install-label localhost@warren:1-stage1 --what-provides
+'rpm: gmp[aarch-64]'` answers `gmp:lib=6.3.0-2-1`. Its own build chroot still
+held the capsule (it resolves against the 6.3.0-1-1 trove, which lacks the
+provision). mpfr 4.2.2-1-1 and libmpc 1.4.1-1-1 were not rebuilt: they were
+built against the same gmp 6.3.0 headers and soname either way, so no new
+source counts were spent. The first chroot built after 6.3.0-2-1 (binutils,
+task 13.1) shows whether the capsule is gone. The rebuild's first dry run
+failed the pinned sha256 check on a gmplib.org download; the recipe now fetches
+the same file (same sha256) from ftp.gnu.org.
+The mpfr build also has the mpfr capsule (gcc and cpp require `libmpfr.so.6`
+and no source mpfr exists yet) and the libmpc build the libmpc capsule (for
+cc1's `libmpc.so.3`): expected. In the libmpc build the mpfr capsule is not in
+the chroot: `mpfr:lib` from 1-stage1 satisfied the soname.
+
+File lists (`source_state.py compare-files CAPSULE-LS SOURCE-LS`, from `conary rq
+NAME=LABEL --ls`). The shared libraries have the same names as the capsules:
+`libgmp.so.10`, `libgmp.so.10.5.0`, `libmpfr.so.6`, `libmpfr.so.6.2.2`,
+`libmpc.so.3`, `libmpc.so.3.4.1` (all in `:lib`).
+
+```
+gmp    capsule files 11, source files 48, missing 9, extra 46
+mpfr   capsule files 7,  source files 29, missing 4, extra 26
+libmpc capsule files 7,  source files 12, missing 5, extra 10
+m4     (upstream install) 32, source files 40, missing 4, extra 12
+```
+
+Differences, all explained:
+- `.build-id` files (gmp, mpfr, libmpc): rpm debuginfo bookkeeping, no source
+  equivalent.
+- gmp `/usr/lib64/.libgmp.so.10.5.0.hmac` and `.libgmp.so.10.hmac`: Fedora's
+  FIPS checksums (`fipshmac`), not built.
+- Licence files under `/usr/share/licenses/NAME/` and Fedora's two doc files
+  (`NEWS`, `README`): Conary's AutoDoc puts the unpacked tree's README, COPYING,
+  NEWS and so on in `/usr/share/doc/NAME-VERSION/` (`:supdoc`; for gmp it also
+  takes the `mpn/*/README` of every architecture). The files are present,
+  under another path. As with kernel-headers, excluding `:supdoc` is a
+  follow-up with a later source count.
+- mpfr additionally installs its `/usr/share/doc/mpfr/` examples and FAQ (the
+  upstream docdir); the capsule keeps only NEWS and README there.
+- Extra, the `-devel` part (no devel capsule): gmp `gmp.h`, `libgmp.so`,
+  `gmp.pc`, the info pages; mpfr `mpfr.h`, `mpf2mpfr.h`, `libmpfr.so`,
+  `mpfr.pc`, info; libmpc `mpc.h`, `libmpc.so`, `mpc.pc`, info. These match the
+  upstream install of the rehearsal build (which also has the `.la` files; the
+  source troves have none, Conary removes them). Info and man pages are
+  compressed (`.gz`) by Conary's policy: m4's four "missing" files are the
+  `m4.info*` and `m4.1` that exist as `.gz`.
+- Known difference: no `libgmpxx.so.4`, `libgmpxx.so` and `gmpxx.h`, `gmpxx.pc`
+  (Fedora's gmp rpm ships libgmpxx.so.4 and gmp-devel the others): no C++
+  toolchain on a capsule label, so `--enable-cxx` is off. Nothing in the chroots
+  requires libgmpxx.
+
 ## The devel label (commit-devel.sh)
 
 `devel/manifest-devel.tsv` is the one pinned list of the capsules on

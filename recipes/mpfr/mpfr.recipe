@@ -1,0 +1,69 @@
+# GNU MPFR, built from the upstream release tarball for the Warren toolchain
+# (stage 1).  Not generated: written by hand for Warren, tracked by hand.  The
+# same trove name as the Fedora capsule, so that conary update replaces the
+# capsule by name.
+#
+# Source: mpfr-4.2.2.tar.xz from www.mpfr.org, the version of the fc45 capsule
+# (mpfr 4.2.2).  The SHA-256 below was computed from the download; the same
+# file from ftp.gnu.org (gnu/mpfr) is byte-identical, and Fedora dist-git
+# (rpms/mpfr, branch f45, file "sources") lists the SHA512 eb9e7f51...59a9 of
+# mpfr-4.2.2.tar.xz.  Conary's source actions have no SHA-256 keyword, so the
+# recipe checks the pinned hash itself, before the tarball is extracted; a
+# mismatch fails the cook.  No patches.
+#
+# Configured like Fedora 45's mpfr (4.2.2-4.fc45): --disable-assert
+# --disable-static, for aarch64 with explicit --build and --host.  gmp comes
+# from the source trove on localhost@warren:1-stage1 (the components are named,
+# so the gmp capsule on fc45, which has only a :rpm component, is not chosen).
+# make check runs in the cook: a failing test fails the build.
+
+
+class Mpfr(CPackageRecipe):
+    name = 'mpfr'
+    version = '4.2.2'
+    sha256 = 'b67ba0383ef7e8a8563734e2e889ef5ec3c3b898a01d00fa0a6869ad81c6ce01'
+
+    # Build requirements by package name: the capsules' components are :rpm,
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  They are
+    # on localhost@bootstrap:fc45 (the runtime capsules), on
+    # localhost@bootstrap:fc45-devel (gcc, make, binutils, glibc-devel) and,
+    # for conary and conary-policy, which the cook in the chroot needs, on
+    # localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).
+    clearBuildReqs()
+    buildRequires = [
+        'gmp:devel',
+        'gmp:devellib',
+        'gmp:lib',
+        'gcc',
+        'glibc-devel',
+        'make',
+        'binutils',
+        'conary',
+        'conary-policy',
+        'python3',
+        'bash',
+        'coreutils',
+        'filesystem',
+        'findutils',
+        'gawk',
+        'grep',
+        'sed',
+        'tar',
+        'xz',
+        'gzip',
+        'diffutils',
+    ]
+
+    def setup(r):
+        r.macros.sha256 = r.sha256
+        # the tarball is not extracted by addSource
+        r.addSource('https://www.mpfr.org/mpfr-%(version)s/'
+                    'mpfr-%(version)s.tar.xz')
+        r.Run("echo '%(sha256)s  mpfr-%(version)s.tar.xz' | sha256sum -c -")
+        r.Run('tar -xJf mpfr-%(version)s.tar.xz --strip-components=1')
+        r.Configure('--build=aarch64-unknown-linux-gnu '
+                    '--host=aarch64-unknown-linux-gnu '
+                    '--disable-assert --disable-static')
+        r.Make()
+        r.Make('check')
+        r.MakeInstall()
