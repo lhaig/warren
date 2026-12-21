@@ -1,0 +1,179 @@
+# Tcl, built from the upstream core tarball for the Warren toolchain (stage 1).
+# Not generated: written by hand for Warren, tracked by hand.  The same trove
+# name as Fedora's tcl; no capsule label has tcl, expect or dejagnu, and
+# binutils' testsuite (make check) runs under DejaGnu's runtest, which needs
+# expect, which needs tcl (PRD FR-9).
+#
+# Source: tcl-core9.0.4-src.tar.gz from downloads.sourceforge.net, the file
+# Fedora 45's tcl (9.0.4-1.fc45, rpms/tcl branch f45) builds from: the SHA-256
+# below was computed from the download and its SHA512 930d7bd6...03da7d is the
+# one in Fedora dist-git's "sources" file.  Conary's source actions have no
+# SHA-256 keyword, so the recipe checks every pinned hash itself, before the
+# tarball is extracted or a patch is applied; a mismatch fails the cook.
+#
+# Patches: two of Fedora's three, from the pinned dist-git commit below (the
+# commit, not the moving f45 branch), each a source with its SHA-256 pinned
+# here and checked with the tarball:
+#   tcl-9.0.2-autopath.patch        the package search path (/usr/lib64/tcl9.0,
+#                                   /usr/share/tcl9.0); it edits unix/configure
+#                                   and configure.ac both, so no autoconf is
+#                                   needed
+#   tcl-9.0.0-tcltests-path-fix.patch  unix/Makefile.in: tcltest finds ../tests
+# Not applied: tcl-8.6.15-conf.patch.  It changes unix/tcl.m4 only (an explicit
+# soname for the shared library, and -rpath, which --disable-rpath already
+# covers); it takes effect only after autoconf regenerates configure, and no
+# capsule label has autoconf.  libtcl9.0.so therefore has no SONAME and
+# dependents record its file name, which is the same string.
+#
+# Configured like Fedora 45's tcl, which is a reference for flags only:
+# --enable-shared --enable-symbols --disable-rpath, for aarch64 with explicit
+# --build and --host.  Differences: the bundled libtommath (Fedora's spec
+# builds with --with-system-libtommath; no libtommath capsule exists, and
+# Fedora's own non-Fedora branch of the spec uses the bundled copy), no
+# --enable-dtrace (no systemtap-sdt capsule), no autoconf run.  Installed like
+# the spec: install, install-libraries and install-msgs with TCL_LIBRARY
+# /usr/share/tcl9.0 (Tcl 9 appends its script library to libtcl9.0.so as a zip
+# and Conary's strip may cut it off, so the library is installed as files and
+# the smoke test below runs against a stripped copy), the libtcl.so and tclsh
+# symlinks, the tclConfig.sh link into /usr/lib64/tcl9.0, and the private
+# headers in /usr/include/tcl-private (expect's configure needs them), with the
+# build directory removed from tclConfig.sh.
+#
+# make test runs in the cook (LC_ALL=C.UTF-8: the tests write non-ASCII text).
+# Its exit status is not trusted: check-results.sh reads the "all.tcl: Total N
+# Passed N Skipped N Failed N" line and compares every failing test with
+# expected-fail.txt, a list of accepted failures with the reason of each.
+# Anything else fails the build.
+#
+# Fedora dist-git commit of rpms/tcl at branch f45 when this recipe was written:
+# b13f131fc6fab5080e47bf50e4b488580b21d36a
+
+
+class Tcl(CPackageRecipe):
+    name = 'tcl'
+    version = '9.0.4'
+    sha256 = '5d265f3499b588681825d8093177830707b7035ad866b17189a3a6ab6dade0ff'
+
+    fedora_commit = 'b13f131fc6fab5080e47bf50e4b488580b21d36a'
+    # (file, SHA-256, patch -p level), in the order they are applied
+    fedora_patches = [
+        ('tcl-9.0.2-autopath.patch',
+         '2836415b797efd78333f1e1e77bf5efae8a1504e88e578696c6fd47c021fbde8', 1),
+        ('tcl-9.0.0-tcltests-path-fix.patch',
+         '99e15552486b083f0bb74684cc864a4233e9857df11c2b7233cb821409f170da', 1),
+    ]
+    # the files of this recipe's directory: committed with the recipe, pinned
+    # here so that a change of one is a change of the recipe
+    local_sha256 = {
+        'check-results.sh':
+            '531fb52c4559446b1df3984b75f26f42be68e7d383aaba870b95d304a0836f30',
+        'expected-fail.txt':
+            'cabeebb56b799fe6e75822e19c4c202c284b2a83d27a26a6cda4c7d6a161e91c',
+    }
+
+    # Build requirements by package name: the capsules' components are :rpm,
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  They are
+    # on localhost@bootstrap:fc45 (the runtime capsules), on
+    # localhost@bootstrap:fc45-devel (gcc, make, binutils, glibc-devel) and,
+    # for conary and conary-policy, which the cook in the chroot needs, on
+    # localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).  The
+    # zlib-ng-compat components are the source build on localhost@bootstrap:fc45
+    # (libtcl links -lz).  util-linux-core has /usr/bin/kill, which the tests
+    # exec (unixInit-1.1 fails without it: couldn't execute "kill").
+    clearBuildReqs()
+    buildRequires = [
+        'zlib-ng-compat:devel',
+        'zlib-ng-compat:devellib',
+        'zlib-ng-compat:lib',
+        'gcc',
+        'glibc-devel',
+        'make',
+        'binutils',
+        'patch',
+        'conary',
+        'conary-policy',
+        'python3',
+        'bash',
+        'coreutils',
+        'filesystem',
+        'findutils',
+        'gawk',
+        'grep',
+        'sed',
+        'tar',
+        'xz',
+        'gzip',
+        'diffutils',
+        'util-linux-core',
+    ]
+
+    def setup(r):
+        r.macros.sha256 = r.sha256
+        r.macros.fedora_commit = r.fedora_commit
+        r.macros.sums = ''.join(
+            '%s  %s\\n' % (h, f) for f, h in
+            [(f, h) for f, h, _ in r.fedora_patches] +
+            sorted(r.local_sha256.items()))
+        r.macros.tarball = 'tcl-core%s-src.tar.gz' % r.version
+        # the tarball is not extracted by addSource
+        r.addSource('https://downloads.sourceforge.net/sourceforge/tcl/'
+                    '%(tarball)s')
+        for f, h, _ in r.fedora_patches:
+            r.addSource('https://src.fedoraproject.org/rpms/tcl/raw/'
+                        '%(fedora_commit)s/f/' + f)
+        for f in sorted(r.local_sha256):
+            r.addSource(f)
+        r.Run("printf '%(sha256)s  %(tarball)s\\n%(sums)s' | sha256sum -c -")
+        r.Run('tar -xzf %(tarball)s --strip-components=1')
+        for f, _, level in r.fedora_patches:
+            r.Run('patch -p%d -i %s' % (level, f))
+        r.Configure('--build=aarch64-unknown-linux-gnu '
+                    '--host=aarch64-unknown-linux-gnu '
+                    '--enable-shared --enable-symbols --disable-rpath '
+                    '--with-system-libtommath=no', dir='unix')
+        r.Make('TCL_LIBRARY=%(datadir)s/tcl9.0', dir='unix')
+        # the testsuite, before the install: the tests run the build tree
+        r.Run('id; cd unix && LC_ALL=C.UTF-8 make test '
+              'TCL_LIBRARY=%(datadir)s/tcl9.0 > ../tcl-test.log 2>&1; '
+              "grep -A40 '^==== .* FAILED$' ../tcl-test.log | head -n 400; "
+              'cd .. && '
+              'sh check-results.sh expected-fail.txt tcl-test.log')
+        r.MakeInstall('install-libraries install-msgs '
+                      'TCL_LIBRARY=%(datadir)s/tcl9.0',
+                      rootVar='INSTALL_ROOT', dir='unix')
+        r.Symlink('tclsh9.0', '%(bindir)s/tclsh')
+        r.Symlink('libtcl9.0.so', '%(libdir)s/libtcl.so')
+        r.Symlink('%(libdir)s/tclConfig.sh',
+                  '%(libdir)s/tcl9.0/tclConfig.sh')
+        # the private headers; the public ones are links to the installed ones
+        r.Run('P=%(destdir)s%(includedir)s/tcl-private && '
+              'mkdir -p $P/generic $P/unix && '
+              "find generic unix -name '*.h' -exec cp -p '{}' $P/'{}' ';' && "
+              'for h in %(destdir)s%(includedir)s/*.h; do '
+              'b=${h##*/}; if [ -f $P/generic/$b ]; then '
+              'ln -sf ../../$b $P/generic/$b; fi; done')
+        # no build directory traces in tclConfig.sh
+        r.Run('sed -i -e "s|$PWD/unix|%(libdir)s|; '
+              's|$PWD|%(includedir)s/tcl-private|" '
+              '%(destdir)s%(libdir)s/tclConfig.sh')
+        r.Remove('%(datadir)s/tcl9.0/ldAix', recursive=True,
+                 allowNoMatch=True)
+        # the smoke test of the installed tree (never the capsule's or the
+        # build directory's): the installed tclsh with the installed
+        # libtcl9.0.so, and a stripped copy of that library, which is what
+        # Conary's policy leaves of it, finding the script library as files
+        r.Run('D=%(destdir)s && export LD_LIBRARY_PATH=$D%(libdir)s && '
+              'echo "tclsh: $(readlink -f $D%(bindir)s/tclsh)" && '
+              'echo \'puts "patchlevel [info patchlevel]"\' | '
+              '$D%(bindir)s/tclsh && '
+              '! grep -q "$PWD" $D%(libdir)s/tclConfig.sh && '
+              'mkdir -p ../strip && cp $D%(libdir)s/libtcl9.0.so ../strip/ && '
+              'strip --strip-unneeded ../strip/libtcl9.0.so && '
+              'LD_LIBRARY_PATH=$PWD/../strip '
+              'TCL_LIBRARY=$D%(datadir)s/tcl9.0 '
+              '$D%(bindir)s/tclsh9.0 <<EOF | tee ../strip/info.out\n'
+              'puts "library [info library]"\n'
+              'puts "clock [clock format 0 -timezone UTC -format %%Y]"\n'
+              'EOF\n'
+              'grep -qx "library $D%(datadir)s/tcl9.0" ../strip/info.out && '
+              'grep -qx "clock 1970" ../strip/info.out')

@@ -1,0 +1,202 @@
+# GNU binutils, built from the upstream release tarball for the Warren
+# toolchain (stage 1).  Not generated: written by hand for Warren, tracked by
+# hand.  The same trove name as the Fedora capsule, so that conary update
+# replaces the capsule by name.
+#
+# Source: binutils-2.47.tar.xz from ftp.gnu.org (gnu/binutils), the version of
+# the fc45-devel capsule (binutils 2.47).  The SHA-256 below was computed from
+# the download; its SHA512 3126a106...e1d98 is the one in Fedora dist-git's
+# "sources" file (rpms/binutils, branch f45) for binutils-2.47.tar.xz.  (That
+# file also lists a gold tarball, binutils-with-gold-2.46.50-..., which is
+# another source of the spec and is not used here: gold is not in the 2.47
+# release.)  Conary's source actions have no SHA-256 keyword, so the recipe
+# checks every pinned hash itself, before the tarball is extracted; a mismatch
+# fails the cook.  No patches (Fedora's need autoconf and automake, which no
+# capsule label has).
+#
+# Configured like Fedora 45's binutils (2.47-1.fc45), which is a reference for
+# flags only, for aarch64 with explicit --build, --host and --target, in a
+# separate build directory.  Fedora's flags kept: --enable-ld --enable-plugins
+# --enable-64-bit-bfd --enable-default-hash-style=gnu --enable-shared
+# --with-system-zlib --enable-compressed-debug-sections=none
+# --enable-generate-build-notes=no --enable-relro --enable-deterministic-
+# archives=no --enable-warn-execstack --enable-default-execstack=no
+# --enable-warn-rwx-segments --enable-lto --enable-new-dtags --disable-rpath
+# --enable-separate-code=no --enable-rosegment=no --enable-threads
+# --enable-textrel-check=error --enable-targets=x86_64-pep,bpf-unknown-none
+# --with-sysroot=/ --disable-gold.  Features Fedora has and this build has
+# not (docs/build-notes.md says why for each):
+#   gold            not in the 2.47 release tarball (--disable-gold)
+#   gprofng         --enable-gprofng=no (Fedora has it on; no capsule has the
+#                   libraries and C++ it needs)
+#   debuginfod      no elfutils-debuginfod-client-devel on fc45-devel
+#   jansson         jansson is on fc45-devel as a capsule without headers
+#   zstd, xxhash    --with-zstd=no --with-xxhash=no: libzstd has no -devel
+#                   capsule, there is no xxhash capsule
+# The build uses gcc, as and ld of the fc45-devel capsules (the bare 'binutils'
+# build requirement below is the capsule; this trove is the first binutils on
+# localhost@warren:1-stage1).  Nothing of the capsule's as or ld is in the
+# result: the in-cook checks below run the INSTALLED as and ld.
+#
+# Install like the spec (tooldir=/usr for the build, as there; the install
+# without it, so that the tooldir's contents are the ones removed): make
+# install, then without the Windows-only man pages,
+# the unversioned libbfd.so and libopcodes.so (programs must not link them
+# dynamically), the libtool archives and the tooldir /usr/aarch64-unknown-linux-gnu.
+# Not done: the PIC rebuild of the static libraries and the linker scripts that
+# stand in for libbfd.so and libopcodes.so.
+#
+# The testsuite runs in the cook, before the install: make -k check-gas
+# check-ld check-binutils under DejaGnu's runtest (the tcl, expect and dejagnu
+# built before this package).  check-results.sh prints the summaries and
+# compares every FAIL, XPASS, UNRESOLVED and ERROR line with
+# expected-fail.txt, which lists each accepted failure with its reason; any
+# other line, a missing .sum file or a suite with no passes fails the build.
+#
+# After the install, in the cook: the installed as and ld (LD_LIBRARY_PATH on
+# the installed libdir, or they would load the capsule's libbfd and libopcodes,
+# which carry the same names) assemble and link a libc-free hello world that
+# is then run, and the capsule gcc, told with -B to use the installed as and
+# ld, builds and runs a C hello world.  gcc's own answer to
+# -print-prog-name=as and =ld is logged to show which programs it used.
+#
+# Provides rpm: binutils (the gcc capsule requires it by that name).  The
+# libraries are named libbfd-2.47.20260726.so and libopcodes-2.47.20260726.so,
+# as in the capsule: the tarball's own version carries the date of the
+# release branch snapshot, so the check below matches libbfd-VERSION*.so.
+#
+# Fedora dist-git commit of rpms/binutils at branch f45 when this recipe was
+# written: 5119f9a9cd87fe6d021b6c959ee7d4812d0cf5c0
+
+
+class Binutils(CPackageRecipe):
+    name = 'binutils'
+    version = '2.47'
+    sha256 = '154ab23b60070e8f27013c22977f1129425d67d1e8acd6e13010e617811e4cff'
+
+    # the files of this recipe's directory: committed with the recipe, pinned
+    # here so that a change of one is a change of the recipe
+    local_sha256 = {
+        'check-results.sh':
+            'a76de2eef9cd99ded8bfd5f3a3486cf81251e8ecbca809c2791962c1cdd7a49f',
+        'expected-fail.txt':
+            'a0b347263517864421f22f97330593e523f55b8dff14be29718f02961ae10ba7',
+        'hello.c':
+            'ec5b8901fe2b2cc7860c2e530cd7f4830d363099a397b8d8ebfc933cdd373e24',
+        'hello.s':
+            'f84f42ca68d5c520553b4bf63f28ef3f0248095cbad2fff6da77069f6dfb19ac',
+    }
+
+    # Build requirements by package name: the capsules' components are :rpm,
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  They are
+    # on localhost@bootstrap:fc45 (the runtime capsules), on
+    # localhost@bootstrap:fc45-devel (gcc, make, binutils, glibc-devel) and,
+    # for conary and conary-policy, which the cook in the chroot needs, on
+    # localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).  The
+    # bare 'binutils' is the fc45-devel capsule: the as and ld that the capsule
+    # gcc needs to build this very package.  tcl, expect and dejagnu are the
+    # source builds of localhost@warren:1-stage1 (runtest and what it runs
+    # on); zlib-ng-compat is the source build on localhost@bootstrap:fc45.
+    clearBuildReqs()
+    buildRequires = [
+        'dejagnu:runtime',
+        'dejagnu:data',
+        'expect:runtime',
+        'expect:lib',
+        'tcl:runtime',
+        'tcl:lib',
+        'tcl:data',
+        'zlib-ng-compat:devel',
+        'zlib-ng-compat:devellib',
+        'zlib-ng-compat:lib',
+        'gcc',
+        'glibc-devel',
+        'make',
+        'binutils',
+        'conary',
+        'conary-policy',
+        'python3',
+        'bash',
+        'coreutils',
+        'filesystem',
+        'findutils',
+        'gawk',
+        'grep',
+        'sed',
+        'tar',
+        'xz',
+        'gzip',
+        'diffutils',
+    ]
+
+    def setup(r):
+        r.macros.sha256 = r.sha256
+        r.macros.sums = ''.join('%s  %s\\n' % (h, f) for f, h in
+                                sorted(r.local_sha256.items()))
+        r.macros.tarball = 'binutils-%s.tar.xz' % r.version
+        # the tarball is not extracted by addSource
+        r.addSource('https://ftp.gnu.org/gnu/binutils/%(tarball)s')
+        for f in sorted(r.local_sha256):
+            r.addSource(f)
+        r.Run("printf '%(sha256)s  %(tarball)s\\n%(sums)s' | sha256sum -c -")
+        r.Run('tar -xJf %(tarball)s --strip-components=1')
+        r.Configure('--build=aarch64-unknown-linux-gnu '
+                    '--host=aarch64-unknown-linux-gnu '
+                    '--target=aarch64-unknown-linux-gnu '
+                    '--with-sysroot=/ --enable-ld --disable-gold '
+                    '--enable-plugins --enable-64-bit-bfd '
+                    '--enable-default-hash-style=gnu --enable-shared '
+                    '--enable-gprofng=no --with-system-zlib=yes '
+                    '--with-xxhash=no --with-zstd=no '
+                    '--enable-compressed-debug-sections=none '
+                    '--enable-generate-build-notes=no --enable-relro=yes '
+                    '--enable-deterministic-archives=no '
+                    '--enable-warn-execstack=yes --enable-default-execstack=no '
+                    '--enable-warn-rwx-segments=yes --enable-lto '
+                    '--enable-new-dtags --disable-rpath '
+                    '--enable-separate-code=no --enable-rosegment=no '
+                    '--enable-threads=yes --enable-textrel-check=error '
+                    '--enable-targets=x86_64-pep,bpf-unknown-none '
+                    "CFLAGS='-O2 -g -std=gnu11'",
+                    objDir='build')
+        r.Make('tooldir=%(prefix)s MAKEINFO=true all', dir='build')
+        # the testsuite, before the install
+        r.Run('cd build && make -k check-gas check-ld check-binutils '
+              '< /dev/null > ../binutils-check.log 2>&1; '
+              'tail -n 5 ../binutils-check.log; '
+              'sh ../check-results.sh ../expected-fail.txt '
+              'gas/testsuite/gas.sum ld/ld.sum binutils/binutils.sum')
+        r.MakeInstall('MAKEINFO=true', dir='build')
+        r.Remove('%(mandir)s/man1/dlltool*', '%(mandir)s/man1/nlmconv*',
+                 '%(mandir)s/man1/windres*', '%(mandir)s/man1/windmc*',
+                 '%(libdir)s/libbfd.so', '%(libdir)s/libopcodes.so',
+                 '%(libdir)s/*.la', '%(infodir)s/dir', allowNoMatch=True)
+        r.Remove('%(prefix)s/aarch64-unknown-linux-gnu', recursive=True,
+                 allowNoMatch=True)
+        # the installed as and ld, never the capsule's: with LD_LIBRARY_PATH
+        # on the installed libdir they load the installed libbfd and
+        # libopcodes (the capsule's have the same names in /usr/lib64)
+        r.Run('D=%(destdir)s && export LD_LIBRARY_PATH=$D%(libdir)s && '
+              '$D%(bindir)s/as --version | head -n 1 && '
+              '$D%(bindir)s/ld --version | head -n 1 && '
+              '$D%(bindir)s/ld --version >/dev/null && '
+              'LD_TRACE_LOADED_OBJECTS=1 $D%(bindir)s/ld | tee ld.libs && '
+              'grep -q "libbfd-%(version)s.*[.]so => $D%(libdir)s/" ld.libs && '
+              '$D%(bindir)s/as -o hello-asm.o hello.s && '
+              '$D%(bindir)s/ld -o hello-asm hello-asm.o && '
+              './hello-asm | tee hello-asm.out && '
+              'grep -qx "hello from stage-1 as and ld" hello-asm.out')
+        r.Run('D=%(destdir)s && export LD_LIBRARY_PATH=$D%(libdir)s && '
+              'echo "as: $(gcc -B$D%(bindir)s/ -print-prog-name=as)" && '
+              'echo "ld: $(gcc -B$D%(bindir)s/ -print-prog-name=ld)" && '
+              '[ "$(gcc -B$D%(bindir)s/ -print-prog-name=as)" = '
+              '"$D%(bindir)s/as" ] && '
+              '[ "$(gcc -B$D%(bindir)s/ -print-prog-name=ld)" = '
+              '"$D%(bindir)s/ld" ] && '
+              'gcc -B$D%(bindir)s/ -o hello-c hello.c && '
+              './hello-c | tee hello-c.out && '
+              'grep -qx "hello from gcc with stage-1 as and ld" hello-c.out')
+        # the gcc capsule (a build requirement of every later stage-1 recipe)
+        # requires rpm: binutils, which only the binutils capsule provided; so
+        # that capsule would be installed next to this trove.  Provide it here.
+        r.Provides('rpm: binutils', '%(bindir)s/ld.bfd')

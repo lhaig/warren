@@ -1,15 +1,19 @@
 # Packages built from source into localhost@warren:1-stage1 by
 # `STAGE=1 build-source.sh WORKDIR` (the toolchain, built against fc45), in
 # build order.  One `NAME` per line, recipes/NAME/NAME.recipe must exist;
-# '#' starts a comment.  kernel-headers, m4, gmp, mpfr and libmpc have their
-# recipes (m4 is gmp's build requirement); the others have none yet, so they
-# stay comments:
+# '#' starts a comment.  kernel-headers, m4, gmp, mpfr, libmpc, tcl, expect,
+# dejagnu and binutils have their recipes (m4 is gmp's build requirement; tcl,
+# expect and dejagnu, in that order, are the testsuite binutils runs under
+# DejaGnu's runtest); the others have none yet, so they stay comments:
 #
 kernel-headers
 m4
 gmp
 mpfr
 libmpc
-# binutils
+tcl
+expect
+dejagnu
+binutils
 # glibc
 # gcc

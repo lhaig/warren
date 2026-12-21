@@ -170,7 +170,8 @@ rmake_write_config() { echo "rmake_write_config $*" >> "$TEST_LOG"; }
 rmake() {
     echo "rmake $*" >> "$TEST_LOG"
     case $1 in
-    build) echo "${3%%=*}" > "$TEST_LOG.built"; echo "Created job 7" ;;
+    build) echo "${3%%=*}" > "$TEST_LOG.built"; echo "Created job 7"
+        [ -z "${RMAKE_CWD:-}" ] || echo "rmake-cwd: $(ls "$RMAKE_CWD" | tr '\n' ' ')" >> "$TEST_LOG" ;;
     poll) echo "poll ok" ;;
     query) case "$*" in *--troves*) cat "$STUB_INFO" ;; *) echo "State: Built" ;; esac ;;
     changeset) : > "$3" ;;
@@ -198,7 +199,7 @@ esac
 
 def stage_run(tmp_path, stage, listing, recipes=("gmp",), troves=BUILT_TROVES,
               caps="", post_troves=BUILT_TROVES, post_caps="", state="unchanged", decision="", recipe_text=RECIPE,
-              write_list=True, **env):
+              write_list=True, extra_files=None, **env):
     """build-source.sh with STAGE=stage in hosted mode, every rMake and
     repository call a stub that logs to $TEST_LOG."""
     if os.getuid() == 0:
@@ -211,6 +212,8 @@ def stage_run(tmp_path, stage, listing, recipes=("gmp",), troves=BUILT_TROVES,
     for n in recipes:
         (w / "recipes" / n).mkdir(parents=True)
         (w / "recipes" / n / (n + ".recipe")).write_text(recipe_text)
+        for f, text in ((extra_files or {}).get(n) or {}).items():
+            (w / "recipes" / n / f).write_text(text)
     boot, stubs = host_stubs(tmp_path)
     for f, text in (("info", open(os.path.join(
             HERE, "tests", "fixtures", "rmake-installing.log")).read()),
@@ -365,3 +368,37 @@ def test_the_unstaged_path_keeps_the_fc45_label_and_list(tmp_path):
     assert ("rmake_write_config localhost@bootstrap:fc45 %s localhost@bootstrap:fc45 "
             "localhost@bootstrap:fc45-devel\n" % TOOLS) in log
     assert "ILP" not in p.stdout
+
+
+def test_stage_dry_run_directory_holds_the_recipe_and_the_files_it_adds(tmp_path):
+    # tcl and binutils add sources (check scripts, expected-fail lists, patches)
+    # that live next to the recipe: the dry run builds the recipe from a
+    # directory that has them, and not the files of an earlier package
+    p, log = stage_run(tmp_path, "1", "gmp\nmpfr\n", recipes=("gmp", "mpfr"),
+                       state="commit", extra_files={
+                           "gmp": {"check.sh": "x\n", "list.txt": "y\n"}})
+    assert p.returncode == 0, p.stderr
+    assert "rmake-cwd: check.sh gmp.recipe list.txt \n" in log
+    assert "rmake-cwd: mpfr.recipe \n" in log
+
+
+def test_dry_run_only_commits_nothing_and_looks_at_one_package(tmp_path):
+    p, log = stage_run(tmp_path, "1", "gmp\nmpfr\n", recipes=("gmp", "mpfr"),
+                       state="commit", DRY_RUN_ONLY="mpfr")
+    assert p.returncode == 0, p.stderr
+    assert "rmake build --no-watch mpfr.recipe" in log
+    assert "DRY_RUN_ONLY, nothing is committed" in p.stdout
+    # the chroot and the job's troves are logged
+    assert "source: dry run job troves: gmp=6.3.0-1-1" in p.stdout
+    assert "source: dry run installing: [12:00:02] [7] installing 1 of 3:" in p.stdout
+    for later in ("gmp.recipe", "commit-source commit", "rmake commit",
+                  "recipe-state gmp", "commit-source decision"):
+        assert later not in log, later
+
+
+def test_dry_run_only_does_nothing_for_a_recipe_that_is_on_the_label(tmp_path):
+    p, log = stage_run(tmp_path, "1", "gmp\n", state="unchanged",
+                       decision="build", DRY_RUN_ONLY="gmp")
+    assert p.returncode == 0, p.stderr
+    assert "no dry run" in p.stdout
+    assert "rmake build" not in log and "rmake commit" not in log

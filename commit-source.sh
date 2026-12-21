@@ -4,10 +4,12 @@
 # directory (Conary refuses to cook as root; build-source.sh uses setpriv).
 #
 #   commit-source.sh recipe-state NAME   -> unchanged | commit
-#   commit-source.sh commit NAME         commit recipes/NAME/NAME.recipe as the
-#                                        next count of NAME:source (a package
-#                                        that is a capsule so far has its rpm
-#                                        and capsule recipe removed)
+#   commit-source.sh commit NAME         commit recipes/NAME/NAME.recipe, and the
+#                                        other files of recipes/NAME (the sources
+#                                        it adds), as the next count of
+#                                        NAME:source (a package that is a capsule
+#                                        so far has its rpm and capsule recipe
+#                                        removed)
 #   commit-source.sh decision NAME       -> build|skip TAB reason
 #   commit-source.sh rq ARGS...          conary rq ARGS...
 #   commit-source.sh showcs FILE ARGS... conary showcs FILE ARGS...
@@ -44,6 +46,18 @@ repo_probe
 dir=$BOOT/checkouts/$name-source
 mkdir -p "$BOOT/logs"
 
+# extras: the files of recipes/NAME other than the recipe, one per line: the
+# sources the recipe adds (patches, check scripts, lists).  All are text, and
+# are added with --text: cvc cannot tell an assembler source (hello.s) from a
+# binary and refuses to add it without.
+extras() {
+    local f
+    for f in "$HERE/recipes/$name"/*; do
+        [ -f "$f" ] && [ "$(basename "$f")" != "$name.recipe" ] && basename "$f"
+    done
+    return 0
+}
+
 # have_source: the :source trove is on the label
 have_source() {
     repo_conary rq "$name:source" --install-label "$REPO_LABEL" > "$BOOT/rq-source.txt" 2>/dev/null &&
@@ -67,21 +81,33 @@ commit)
         checkout || exit 1
         # the capsule's files go: the rpm and anything else that is not the
         # recipe (CONARY is conary's state file, not a source file)
+        keep=$(extras)
         for f in "$dir"/*; do
             [ -e "$f" ] || continue
             case $(basename "$f") in
             CONARY | "$name.recipe") continue ;;
             esac
+            ! grep -qxF "$(basename "$f")" <<< "$keep" || continue
             (cd "$dir" && repo_cvc remove "$(basename "$f")") >&2 || exit 1
         done
         cp "$RECIPE" "$dir/$name.recipe"
+        for e in $keep; do
+            new=
+            [ -e "$dir/$e" ] || new=1
+            cp "$HERE/recipes/$name/$e" "$dir/$e"
+            [ -z "$new" ] || (cd "$dir" && repo_cvc add --text "$e") >&2 || exit 1
+        done
         (cd "$dir" && repo_cvc commit -m "$name $version: build from source") >&2 || exit 1
     else
         rm -rf "$dir"
         mkdir -p "$dir"
         cp "$RECIPE" "$dir/"
-        (cd "$dir" && repo_cvc newpkg --dir . "$name" &&
-            repo_cvc commit -m "$name $version: build from source") >&2 || exit 1
+        (cd "$dir" && repo_cvc newpkg --dir . "$name") >&2 || exit 1
+        for e in $(extras); do
+            cp "$HERE/recipes/$name/$e" "$dir/$e"
+            (cd "$dir" && repo_cvc add --text "$e") >&2 || exit 1
+        done
+        (cd "$dir" && repo_cvc commit -m "$name $version: build from source") >&2 || exit 1
     fi
     rm -rf "$dir"
     ;;

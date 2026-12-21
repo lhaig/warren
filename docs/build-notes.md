@@ -1397,6 +1397,165 @@ Differences, all explained:
   toolchain on a capsule label, so `--enable-cxx` is off. Nothing in the chroots
   requires libgmpxx.
 
+#### tcl, expect, dejagnu, binutils (stage 1, task 13.1)
+
+`toolchain-stage1.txt` now lists `kernel-headers m4 gmp mpfr libmpc tcl expect
+dejagnu binutils`. The first three are the binutils testsuite's tools (DejaGnu
+needs expect, expect needs tcl); none of them is on fc45 or fc45-devel. All
+four are built from tarballs whose sha256 is pinned in the recipe and checked
+before extraction (`sha256sum -c`, one call for the tarball, the Fedora patches
+and the recipe directory's own files). Versions and patches are those of Fedora
+f45 (dist-git commits in each recipe header; the tarballs' SHA-512 matches
+Fedora's `sources`). Each has explicit `--build/--host aarch64-unknown-linux-gnu`,
+no Tk, no X11.
+
+Result on `localhost@warren:1-stage1` (STAGE=1, 2026-12-21), flavor `is: aarch64`:
+
+| package | version | trove | components |
+|---|---|---|---|
+| tcl | 9.0.4 | 9.0.4-1-1 | :runtime :lib :devel :devellib :data :doc :supdoc |
+| expect | 5.45.4 | 5.45.4-1-1 | :runtime :lib :devel :devellib :doc :supdoc |
+| dejagnu | 1.6.3 | 1.6.3-1-1 | :runtime :data :devel :doc :supdoc |
+| binutils | 2.47 | 2.47-1-1 | :runtime :lib :devel :devellib :doc :supdoc :locale |
+
+Every package got exactly one source count: the dry run of the recipe (a build
+in rMake's internal repository, nothing committed) found each problem before
+the source was committed. A second run of `build-source.sh` skips all nine
+packages (`recipe unchanged`, `already built from`) and commits nothing.
+
+**Chroots.** The ILP is `tools 1-stage1 fc45 fc45-devel`. The `gmp` capsule is in
+none of the chroots (the cooks install the source `gmp:lib` from 1-stage1, as
+do `mpfr:lib` and `libmpc:lib`, for cc1). The binutils chroot holds the
+fc45-devel `binutils` capsule: the recipe's bare `binutils` buildRequire is the
+capsule that supplies the `as` and `ld` which build binutils itself. Every
+stage-1 chroot has it anyway, because `gcc:rpm` is the only capsule that
+requires `rpm: binutils`. The binutils trove therefore provides
+`r.Provides('rpm: binutils', '/usr/bin/ld.bfd')`. Later stage-1 recipes (glibc,
+gcc) that list a bare `binutils` will resolve it to the 1-stage1 trove first,
+since 1-stage1 is ahead of fc45-devel in the ILP.
+
+**Which as and ld built binutils.** The capsule's `/usr/bin/as` and `ld`,
+from the `binutils` capsule in the chroot (the recipe's own buildRequire). The
+testsuite and the install ran with the capsule tools; the installed tools are
+proven by the hello-world steps below.
+
+**tcl.**
+- Tcl 9 appends its script library to `libtcl9.0.so` as a zipfs zip, which
+  Conary's strip can cut off. The recipe installs the library as files in
+  `/usr/share/tcl9.0` and smoke-tests a stripped copy of the library
+  (`info library`, `clock`).
+- `make test` runs in the cook (`LC_ALL=C.UTF-8`: without it two test files exit
+  with errors). The pass/fail decision is the `all.tcl: Total ... Failed N`
+  line and the `==== NAME FAILED` names, parsed by `recipes/tcl/check-results.sh`;
+  the exit code of `make test` is not used. Result: Total 68225, Passed 62387,
+  Skipped 5834, Failed 4.
+- The four expected failures (`socket_inet-5.1`, `socket_inet-5.3`,
+  `socket_inet6-5.1`, `socket_inet6-5.3`) test that a bind to port 1 fails for
+  a non-root user. The rMake container allows unprivileged binds to every port,
+  so the bind succeeds. Not a tcl problem. A fifth failure (`unixInit-1.1`)
+  only needed `/usr/bin/kill`: `util-linux-core` is a buildRequire now.
+- Left out: Fedora's `tcl-9.0.0-conf.patch` (needs autoconf, which fc45-devel
+  does not have), the bundled libtommath is used (`--with-system-libtommath=no`),
+  no dtrace. tclConfig.sh is edited so it does not point into the build
+  directory; the private headers go to `/usr/include/tcl-private/{generic,unix}`
+  for expect.
+
+**expect.**
+- fc45-devel has no autoconf, so `configure` cannot be regenerated: Fedora's
+  P1 (pkgpath) and P11 (configure-c99) are left out, as are P100-P106 (they
+  regenerate or patch `configure`). The unpatched configure fails under
+  gcc 16's default `-std=gnu23` (termios, WNOHANG not found), so configure runs
+  with `CC='gcc -std=gnu89'` and make with `CC='gcc -std=gnu17'`. CFLAGS is not
+  overridden (that would lose `-fPIC`).
+- The first step after the build is the pty check, `expect -c 'spawn true;
+  expect eof'`, run in the rMake chroot. It passed (ptys work in the chroot), so
+  no BLOCKED. The installed expect is spawn-tested again against the installed
+  libexpect. `make test` must report `Failed 0`.
+- The library moves from `/usr/lib64/tcl9.0/expect5.45.4/` to `/usr/lib64`,
+  with a hand-written `pkgIndex.tcl`. `cryptdir`, `decryptdir` and `autopasswd`
+  are removed, as in Fedora's spec.
+
+**dejagnu.**
+- The two patches of Fedora (`rhbz460153`, `tcl9`). The recipe runs
+  `make check-DEJAGNU RUNTESTFLAGS="--ignore pr48155.exp stats.exp"`, Fedora's
+  exclusions, instead of `make check`: `check` first builds a C++ program and
+  fc45-devel has no g++. The runtest run itself gives 15 expected passes.
+
+**binutils 2.47.**
+- Configured like Fedora's spec (`--enable-shared --enable-plugins
+  --enable-64-bit-bfd --with-system-zlib` and so on, the full list is in the
+  recipe) with these features off and why: gold (`--disable-gold`: fc45-devel
+  has no g++; `dwp` is built with gold), gprofng (`--enable-gprofng=no`: C++,
+  and jansson has no devel headers), debuginfod, zstd and xxhash
+  (`--with-zstd=no --with-xxhash=no`: libzstd and xxhash are capsules without
+  devel headers). The man pages of the Windows tools are removed.
+  `MAKEINFO=true` (no texinfo on any label) and there is no perl, so the
+  `pod2man` calls of the man page rules fail inside `make` and are not fatal.
+- The tarball's own version is `2.47.20260726` (the release branch date), so
+  the libraries are `libbfd-2.47.20260726.so` and `libopcodes-2.47.20260726.so`,
+  the same names as in the capsule.
+- `make -k check-gas check-ld check-binutils` runs in the cook; the three `.sum`
+  files are logged. Result (all with the in-chroot gcc 16 and the capsule as/ld):
+
+```
+gas.sum       expected passes 1248, unsupported 10
+ld.sum        expected passes 1899, unexpected failures 6, expected failures 9,
+              untested 25, unsupported 157
+binutils.sum  expected passes 283, expected failures 1, untested 3, unsupported 6
+```
+
+  Fedora's own aarch64 build (koji task 148374416, binutils-2.47-1.fc45) has no
+  failures with gas 1248, ld 2262, binutils 284 passes. The numbers differ for
+  ld: 1899 here, with 157 unsupported and 25 untested; the cause was not
+  investigated (the C++ compiler is missing, which the gold and plugin tests may
+  need). No test failed that is not in the list.
+- The six accepted failures, all in `recipes/binutils/expected-fail.txt` with
+  their reasons: `ld-aarch64/dt-memtag-mode`, `dt-memtag-stack`, `relr-text-pie`,
+  `relr-text-shared` (Fedora's `binutils-ld-default-z-text.patch` adds
+  `-z notext` to exactly these tests, and we build with
+  `--enable-textrel-check=error` without the patch); `merge4` and `Build
+  pr26094-1` (an unaligned `.data` symbol and non-PIC gcc 16 `ldr :lo12:`
+  relocations, which Fedora's hardened specs file avoids). Anything else, an
+  XPASS, UNRESOLVED or ERROR line, a missing `.sum` or one with no passes fails
+  the cook (`recipes/binutils/check-results.sh`).
+- Hello world with the installed tools, in the cook, after the install:
+  `LD_LIBRARY_PATH=$D/usr/lib64`, `$D/usr/bin/as -o hello-asm.o hello.s`,
+  `$D/usr/bin/ld -o hello-asm hello-asm.o`, run: `hello from stage-1 as and ld`;
+  `ld` loads `libbfd-2.47.20260726.so` from `$D/usr/lib64` (not the capsule's).
+  Then `gcc -B$D/usr/bin/` compiles and runs a C hello (`hello from gcc with
+  stage-1 as and ld`); `gcc -print-prog-name=as` and `=ld` both print
+  `$D/usr/bin/as` and `$D/usr/bin/ld`.
+
+File lists (`conary rq binutils=LABEL --troves --ls`, 220 files in the capsule,
+431 in the source trove): `capsule files 220, source files 431, missing 49,
+extra 260`.
+- missing `/usr/bin/dwp` and 13 `gold.mo` locale files: gold is off.
+- missing 31 `/usr/lib/.build-id/*`: rpm debuginfo bookkeeping.
+- missing `/usr/share/licenses/binutils/COPYING*` and
+  `/usr/share/doc/binutils/README`: Conary's AutoDoc puts them (and a copy of
+  every README, COPYING and similar file of the unpacked tree, bundled zlib and
+  intl included) in `/usr/share/doc/binutils-2.47/` (`:supdoc`), which accounts
+  for 244 of the 260 extra files. Excluding `:supdoc` is a follow-up with a
+  later source count.
+- extra, the `-devel` part (no devel capsule): 11 headers in `/usr/include`
+  and the static `libbfd.a`, `libopcodes.a`, `libctf.a`, `libctf-nobfd.a`,
+  `libsframe.a`.
+- the tooldir `/usr/aarch64-unknown-linux-gnu` is removed. Fedora's triplet is
+  `aarch64-redhat-linux`; ours is `aarch64-unknown-linux-gnu` (target of the
+  configure line); `ld` is a hard link of `ld.bfd`, as in `make install`.
+
+**build-source.sh and commit-source.sh changes.**
+- The dry run directory is emptied and then holds the recipe and every other
+  file of `recipes/NAME/` (the patches, check scripts and lists the recipe
+  adds); before only the recipe was there and an earlier package's files stayed.
+- `commit-source.sh` commits those files with the recipe (`cvc add --text`:
+  cvc cannot tell `hello.s` from a binary), and keeps them when the package
+  already is on the label (the capsule's rpm is still removed).
+- `DRY_RUN_ONLY=NAME` dry-runs one package and commits nothing; it logs the job
+  troves, the full build log, the `buildreqs from` lines and the `installing`
+  blocks, and shows the whole log of a failed job (`QUERY_TAIL`). It does
+  nothing for a recipe already on the label.
+
 ## The devel label (commit-devel.sh)
 
 `devel/manifest-devel.tsv` is the one pinned list of the capsules on

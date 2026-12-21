@@ -54,6 +54,9 @@
 # file on either is fatal (source_state.py refuse-capsules).  rMake's tools
 # check for the stage-2 build root is a separate task.
 #
+# DRY_RUN_ONLY=NAME builds the recipe of that one package in the dry run only
+# (nothing is committed, no other package is looked at) and logs the chroot.
+#
 # Environment: STAGE, REPO_MODE, REPO_URL, DISTRO (/distro), RMAKE_SRC (/rmake),
 # SRC (/src), POLICY (/policy), RMAKE_BUILD_TIMEOUT (seconds, default 1800),
 # RMAKE_NODE_LOG (default /var/log/rmake/rmake-node.log).
@@ -202,11 +205,15 @@ start_rmake() {
     started=1
 }
 
+# lines of the job log shown when a job fails (all of them in a DRY_RUN_ONLY run)
+QUERY_TAIL=80
+[ -z "${DRY_RUN_ONLY:-}" ] || QUERY_TAIL=1000000
+
 # wait_job JOB: poll until the job is Built, fail with the log otherwise
 wait_job() {
     RMAKE_TIMEOUT=$BUILD_TIMEOUT rmake poll "$1" > "$SCRATCH/poll.out" 2>&1 || {
         tail -n 60 "$SCRATCH/poll.out" >&2
-        rmake query "$1" --troves --info --logs --tracebacks 2>&1 | tail -n 80 >&2 || true
+        rmake query "$1" --troves --info --logs --tracebacks 2>&1 | tail -n "$QUERY_TAIL" >&2 || true
         rmake_dump_logs
         die "job $1 did not build"
     }
@@ -223,6 +230,8 @@ for name in "${names[@]}"; do
     # rq follow the package's label (:1-devel for a devel package)
     [ -z "$STAGE" ] || LABEL=${name_label[$name]}
     [ -f "$recipe" ] || die "no recipe $recipe"
+    # DRY_RUN_ONLY=NAME: dry-run that one recipe and commit nothing
+    [ -z "${DRY_RUN_ONLY:-}" ] || [ "$DRY_RUN_ONLY" = "$name" ] || continue
     state=$(csrc recipe-state "$name") || die "cannot compare the recipe of $name with the label"
     if [ "$state" = unchanged ]; then
         log "$name: recipe unchanged on $LABEL"
@@ -235,19 +244,41 @@ for name in "${names[@]}"; do
     else
         log "$name: the recipe differs from the label's, to be committed"
     fi
+    if [ "${DRY_RUN_ONLY:-}" = "$name" ] && [ "$state" != commit ]; then
+        log "$name: DRY_RUN_ONLY, the recipe is already on the label: no dry run"
+        continue
+    fi
     start_rmake
     if [ "$state" = commit ]; then
         # the dry run: the recipe file is built in rMake's internal repository
         # only (the tarball is fetched here, outside the chroot); nothing is
         # committed, so a recipe that does not build costs no source count
         log "$name: dry run, rmake build of the recipe file (nothing is committed)"
-        cp "$recipe" "$SCRATCH/rmake/$name.recipe"
+        # the recipe and the other files of its directory (patches, check
+        # scripts: sources the recipe adds), and nothing of an earlier package
+        rm -f "$SCRATCH/rmake"/*
+        for f in "$HERE/recipes/$name"/*; do
+            [ -f "$f" ] && cp "$f" "$SCRATCH/rmake/"
+        done
         dstart=$SECONDS
         RMAKE_CWD=$SCRATCH/rmake rmake build --no-watch "$name.recipe" > "$SCRATCH/dry.out" 2>&1 ||
             { cat "$SCRATCH/dry.out" >&2; rmake_dump_logs; die "rmake build of $name.recipe failed"; }
         djob=$(job_of "$SCRATCH/dry.out")
         [ -n "$djob" ] || die "no job id in the build output of the dry run"
         wait_job "$djob"
+        if [ "${DRY_RUN_ONLY:-}" = "$name" ]; then
+            log "$name: dry run built (job $djob, $((SECONDS - dstart))s); DRY_RUN_ONLY, nothing is committed"
+            rmake query "$djob" --info --troves --logs > "$SCRATCH/dry.info" 2>&1 || die "rmake query of job $djob failed"
+            rmake changeset "$djob" "$SCRATCH/dry.ccs" > /dev/null || die "rmake changeset of job $djob failed"
+            chmod 0644 "$SCRATCH/dry.ccs"
+            csrc showcs "$SCRATCH/dry.ccs" --troves | sed 's/^/source: dry run job troves: /'
+            sed 's/^/source: dry run log: /' "$SCRATCH/dry.info"
+            python3 "$HERE/source_state.py" buildreq-labels "$SCRATCH/dry.info" | while IFS=$'\t' read -r n l; do
+                log "dry run buildreqs from $n $l"
+            done
+            python3 "$HERE/source_state.py" installing-blocks "$SCRATCH/dry.info" | sed 's/^/source: dry run installing: /'
+            continue
+        fi
         log "$name: dry run built (job $djob, $((SECONDS - dstart))s); committing the source"
         csrc commit "$name" || die "committing the source of $name failed"
     fi

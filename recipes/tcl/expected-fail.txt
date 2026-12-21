@@ -1,0 +1,8 @@
+# Warren: tcl test failures that are accepted, one "TEST<TAB>reason" per line.
+# TEST is a test name of the "==== NAME ... FAILED" lines of `make test`, or
+# "exit: FILE.test" for a test file that exited with errors.  Compared by
+# check-results.sh in the cook; any other failure fails the build.
+socket_inet-5.1	The test expects the bind to a privileged port (socket -server dodo 0x1) to fail with 'not owner' for a non-root user; the cook runs as rmake-chroot (uid 993), but the rMake container's kernel setting net.ipv4.ip_unprivileged_port_start is 0 (Docker's default), so the bind succeeds and the test reports 'htons problem, should be disallowed, are you running as SU?'. An environment cause, the same in the dev container. Not a Tcl defect.
+socket_inet-5.3	Same cause as socket_inet-5.1: the privileged-port bind of the htons test succeeds because the container allows unprivileged binds to port 1.
+socket_inet6-5.1	Same cause as socket_inet-5.1, on the IPv6 socket: the privileged-port bind succeeds in the container.
+socket_inet6-5.3	Same cause as socket_inet-5.1, on the IPv6 socket: the privileged-port bind succeeds in the container.

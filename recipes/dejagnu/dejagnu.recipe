@@ -1,0 +1,113 @@
+# DejaGnu, built from the upstream release tarball plus Fedora's patches for
+# the Warren toolchain (stage 1).  Not generated: written by hand for Warren,
+# tracked by hand.  The same trove name as Fedora's dejagnu.  No capsule label
+# has it, and binutils' testsuite (make check) runs under its runtest (PRD
+# FR-9).
+#
+# Source: dejagnu-1.6.3.tar.gz from ftp.gnu.org (gnu/dejagnu), the version and
+# file of Fedora 45's dejagnu (1.6.3-19.fc45, rpms/dejagnu branch f45): the
+# SHA-256 below was computed from the download and its SHA512 1a737132...c76d4
+# is the one in Fedora dist-git's "sources" file.  Conary's source actions have
+# no SHA-256 keyword, so the recipe checks every pinned hash itself, before the
+# tarball is extracted or a patch is applied; a mismatch fails the cook.
+#
+# Patches: both of Fedora's, from the pinned dist-git commit below (not the
+# moving f45 branch), each an added source with its SHA-256 pinned here:
+#   rhbz460153.patch   runtest.exp: the testsuite directory check and the
+#                      error and warning counters of each test
+#   tcl9.patch         the Tcl 9 compatibility fixes (runtest, runtest.exp,
+#                      lib/utils.exp, baseboards/qemu.exp)
+# Neither touches configure or a Makefile.in, so no autoconf is needed.
+#
+# Configured like Fedora 45's dejagnu (a plain %configure), for aarch64 with
+# explicit --build and --host.  Static libraries do not exist (it installs
+# Tcl scripts), so there is no --disable-static.
+#
+# make check runs in the cook, with Fedora's exclusion of the two tests it
+# reports upstream (pr48155.exp and stats.exp, see the lists archive of
+# 2021-09 cited in Fedora's spec), and must pass.  Fedora's BuildRequires also
+# list gcc-c++; fc45-devel has no g++, and `make check` first builds the C++
+# unit program (check_PROGRAMS), which fails with "g++: not found".  So the
+# recipe runs the check-DEJAGNU target, the runtest run itself.
+#
+# Fedora dist-git commit of rpms/dejagnu at branch f45 when this recipe was
+# written: 0f36ff782900ec04d0682243b29053aa1d55115a
+
+
+class Dejagnu(CPackageRecipe):
+    name = 'dejagnu'
+    version = '1.6.3'
+    sha256 = '87daefacd7958b4a69f88c6856dbd1634261963c414079d0c371f589cd66a2e3'
+
+    fedora_commit = '0f36ff782900ec04d0682243b29053aa1d55115a'
+    # (file, SHA-256, patch -p level), in the order they are applied
+    fedora_patches = [
+        ('rhbz460153.patch',
+         'de59df146bf833e7fcee290474fade29ca96dc0813f6dab64d102f6d85410531', 1),
+        ('tcl9.patch',
+         '533c6165fd6c4f37e6d8b08f2b0fcc6c3213f48f4090399337f7b7f3c8d7f04f', 1),
+    ]
+
+    # Build requirements by package name: the capsules' components are :rpm,
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  They are
+    # on localhost@bootstrap:fc45 (the runtime capsules), on
+    # localhost@bootstrap:fc45-devel (gcc, make, binutils, glibc-devel) and,
+    # for conary and conary-policy, which the cook in the chroot needs, on
+    # localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).  The
+    # expect and tcl components are the ones built from source
+    # (localhost@warren:1-stage1); runtest is an expect script run by tclsh.
+    clearBuildReqs()
+    buildRequires = [
+        'expect:runtime',
+        'expect:lib',
+        'tcl:runtime',
+        'tcl:lib',
+        'tcl:data',
+        'gcc',
+        'glibc-devel',
+        'make',
+        'binutils',
+        'patch',
+        'conary',
+        'conary-policy',
+        'python3',
+        'bash',
+        'coreutils',
+        'filesystem',
+        'findutils',
+        'gawk',
+        'grep',
+        'sed',
+        'tar',
+        'xz',
+        'gzip',
+        'diffutils',
+    ]
+
+    def setup(r):
+        r.macros.sha256 = r.sha256
+        r.macros.fedora_commit = r.fedora_commit
+        r.macros.sums = ''.join('%s  %s\\n' % (h, f)
+                                for f, h, _ in r.fedora_patches)
+        r.macros.tarball = 'dejagnu-%s.tar.gz' % r.version
+        # the tarball is not extracted by addSource
+        r.addSource('https://ftp.gnu.org/gnu/dejagnu/%(tarball)s')
+        for f, h, _ in r.fedora_patches:
+            r.addSource('https://src.fedoraproject.org/rpms/dejagnu/raw/'
+                        '%(fedora_commit)s/f/' + f)
+        r.Run("printf '%(sha256)s  %(tarball)s\\n%(sums)s' | sha256sum -c -")
+        r.Run('tar -xzf %(tarball)s --strip-components=1')
+        for f, _, level in r.fedora_patches:
+            r.Run('patch -p%d -i %s' % (level, f))
+        r.Configure('--build=aarch64-unknown-linux-gnu '
+                    '--host=aarch64-unknown-linux-gnu')
+        r.Make()
+        r.Make('check-DEJAGNU RUNTESTFLAGS="--ignore pr48155.exp stats.exp"')
+        r.MakeInstall()
+        r.MakeInstall(installtarget='install-man')
+        r.Remove('%(infodir)s/dir', allowNoMatch=True)
+        r.SetModes('%(datadir)s/dejagnu/runtest.exp', 0o644)
+        # the smoke test of the installed tree: runtest of the installed tree
+        # starts, and reports the DejaGnu, Expect and Tcl it runs on
+        r.Run('D=%(destdir)s && %(destdir)s%(bindir)s/runtest --version | '
+              'tee runtest.out && grep -q "DejaGnu version" runtest.out')
