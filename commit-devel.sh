@@ -18,6 +18,8 @@
 #   * glibc-devel is pinned to the same version-release as glibc on the runtime
 #     label (re-pin whenever the runtime glibc moves).  The rpm is Fedora's
 #     signed build from Koji; its sha256 is the pin;
+#   * gcc-c++ and libstdc++-devel, the same Fedora build as gcc, build the
+#     stage-1 gcc (gcc needs a C++14 compiler);
 #   * cmake, cmake-data, cmake-filesystem and what dnf adds for them on top of
 #     fc45 and the toolchain (emacs-filesystem, jsoncpp, libuv, rhash,
 #     vim-filesystem), resolved with fc45 and the toolchain already installed;

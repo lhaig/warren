@@ -1715,8 +1715,10 @@ mixed pair can break every program. This was not exercised by this task.
 `localhost@bootstrap:fc45-devel`: the toolchain of rMake's end-to-end test (17
 names, `glibc-devel` pinned to the version-release of the runtime glibc on
 fc45, Fedora's signed build from Koji; re-pin it whenever the runtime glibc
-moves, `commit-devel.sh` refuses to commit otherwise) and the closure of cmake
-on top of fc45 and the toolchain (`cmake`, `cmake-data`, `cmake-filesystem`,
+moves, `commit-devel.sh` refuses to commit otherwise), the C++ compiler that
+builds the stage-1 gcc (`gcc-c++` and `libstdc++-devel`, added 2026-12-22, the
+same Fedora build as the `gcc` capsule; stage 2 must not use them) and the
+closure of cmake on top of fc45 and the toolchain (`cmake`, `cmake-data`, `cmake-filesystem`,
 `emacs-filesystem`, `jsoncpp`, `libuv`, `rhash`, `vim-filesystem`).
 `commit-devel.sh WORKDIR` (hosted mode, as the owner of `/build`) refuses a name
 that is on fc45, checks every rpm against its sha256 and Fedora's signature before

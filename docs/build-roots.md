@@ -218,8 +218,8 @@ Names of the seven packages and what they pull, from the hosted labels (read-onl
   `libxcrypt-devel`.
 - `localhost@bootstrap:fc45`: `glibc`, `glibc-common`, `glibc-minimal-langpack`,
   `gmp`, `libgcc`, `libgomp`, `libstdc++`, `libxcrypt`, `mpfr`.
-- Not in either label today, so not yet needed: `gcc-c++`, `libstdc++-devel`,
-  `glibc-static`.
+- Added to `localhost@bootstrap:fc45-devel` on 2026-12-22 to build the stage-1
+  gcc: `gcc-c++`, `libstdc++-devel`. In neither label: `glibc-static`.
 
 As a pattern, after removing the component: `^(binutils|cpp|gcc|gcc-c\+\+|glibc|libasan|libatomic|libgcc|libgomp|libmpc|libstdc\+\+|libubsan|libxcrypt|gmp|mpfr|kernel-headers)(-.*)?$`.
 `glibc-minimal-langpack` and `glibc-common` match the `glibc` prefix on purpose.

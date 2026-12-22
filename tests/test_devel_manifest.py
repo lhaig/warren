@@ -20,6 +20,8 @@ TOOLCHAIN = {"binutils", "bzip2", "cpp", "ed", "elfutils-debuginfod-client",
              "patch", "tar"}
 CMAKE = {"cmake", "cmake-data", "cmake-filesystem", "emacs-filesystem",
          "jsoncpp", "libuv", "rhash", "vim-filesystem"}
+# the C++ compiler that builds the stage-1 gcc
+GXX = {"gcc-c++", "libstdc++-devel"}
 
 
 @pytest.fixture(scope="module")
@@ -27,16 +29,27 @@ def entries():
     return manifest.read_manifest(MANIFEST)
 
 
-def test_exactly_the_old_toolchain_and_the_cmake_closure(entries):
+def test_exactly_the_toolchain_the_cmake_closure_and_gxx(entries):
     names = [e.name for e in entries]
     assert names == sorted(names)
-    assert set(names) == TOOLCHAIN | CMAKE and len(names) == 25
+    assert set(names) == TOOLCHAIN | CMAKE | GXX and len(names) == 27
 
 
 def test_every_line_is_pinned(entries):
     for e in entries:
         assert SHA.fullmatch(e.sha256), e.name
         assert e.arch in ("aarch64", "noarch")
+
+
+def test_gxx_is_the_build_of_the_gcc_capsule(entries):
+    """gcc-c++ and libstdc++-devel require the exact version-release of gcc
+    and libstdc++."""
+    by_name = {e.name: e for e in entries}
+    gcc = by_name["gcc"]
+    for name in sorted(GXX):
+        e = by_name[name]
+        assert (e.epoch, e.version, e.release, e.arch) == (
+            gcc.epoch, gcc.version, gcc.release, gcc.arch), name
 
 
 def test_glibc_devel_is_the_glibc_of_work_manifest(entries):
