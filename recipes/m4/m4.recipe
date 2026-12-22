@@ -14,8 +14,14 @@
 #
 # Patches: none.  Fedora's m4-1.4.21-gnulib-posix_addchdir.patch changes a
 # gnulib .m4 file and needs autoreconf (no autoconf on a capsule label); the
-# release's configure builds unpatched against this glibc, and make check
-# passes.  Fedora's spec is a reference for configure flags only.
+# configure cache variable below does its work.  The spawn.h of the stage-1
+# glibc declares posix_spawn_file_actions_addchdir as another name of
+# ..._addchdir_np, and libc.so.6 exports only the latter.  gnulib's configure
+# looks for the symbol, does not find it, and replaces the function with one
+# that calls ..._addchdir_np; the header renames that one to ..._addchdir_np
+# too, so it calls itself for ever (make check hangs in test-execute and
+# test-posix_spawn_file_actions_addchdir).  Fedora's spec is a reference for
+# configure flags only.
 #
 # Configured for aarch64 with explicit --build and --host.  make check runs in
 # the cook: a failing test fails the build.
@@ -27,17 +33,28 @@ class M4(CPackageRecipe):
     sha256 = 'f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66'
 
     # Build requirements by package name: the capsules' components are :rpm,
-    # not :runtime, so the defaults of CPackageRecipe do not resolve.  They are
-    # on localhost@bootstrap:fc45 (the runtime capsules), on
-    # localhost@bootstrap:fc45-devel (gcc, make, binutils, glibc-devel) and,
-    # for conary and conary-policy, which the cook in the chroot needs, on
-    # localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  The
+    # compiler, assembler, linker, libc and kernel headers are the stage-1
+    # troves of localhost@warren:1-stage1, named by component: the bare names
+    # binutils and glibc-devel are Fedora capsules, which build-source.sh
+    # STAGE=2 refuses in the chroot.  make and tar are capsules on
+    # localhost@bootstrap:fc45-devel, the other tools on
+    # localhost@bootstrap:fc45, and conary and conary-policy, which the cook in
+    # the chroot needs, on localhost@warren:tools.
     clearBuildReqs()
     buildRequires = [
-        'gcc',
-        'glibc-devel',
+        'gcc:runtime',
+        'gcc:devel',
+        'gcc:devellib',
+        'gcc:lib',
+        'glibc:runtime',
+        'glibc:lib',
+        'glibc:devel',
+        'glibc:devellib',
+        'binutils:runtime',
+        'binutils:lib',
+        'kernel-headers:devel',
         'make',
-        'binutils',
         'conary',
         'conary-policy',
         'python3',
@@ -56,12 +73,20 @@ class M4(CPackageRecipe):
 
     def setup(r):
         r.macros.sha256 = r.sha256
+        # eu-strip is not in the chroot, and the Strip policy would skip
+        r.macros.strip = 'strip -g'
         # the tarball is not extracted by addSource
         r.addSource('https://ftp.gnu.org/gnu/m4/m4-%(version)s.tar.xz')
         r.Run("echo '%(sha256)s  m4-%(version)s.tar.xz' | sha256sum -c -")
         r.Run('tar -xJf m4-%(version)s.tar.xz --strip-components=1')
+        # what builds this package: the stage-1 toolchain
+        r.Run('gcc --version | head -n 1 && as --version | head -n 1 && '
+              'ld --version | head -n 1 && '
+              'conary query --full-versions gcc:runtime binutils:runtime '
+              'glibc:lib && sha256sum /usr/lib64/libc.so.6')
         r.Configure('--build=aarch64-unknown-linux-gnu '
-                    '--host=aarch64-unknown-linux-gnu')
+                    '--host=aarch64-unknown-linux-gnu '
+                    'ac_cv_func_posix_spawn_file_actions_addchdir=yes')
         r.Make()
         r.Make('check')
         r.MakeInstall()

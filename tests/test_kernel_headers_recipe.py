@@ -4,7 +4,9 @@ import re
 
 import pytest
 
-from recipe_ast import attr, checksum_before_extraction, class_of, source_urls
+from recipe_ast import (attr, check_stage2_requirements,
+                        checksum_before_extraction, class_of,
+                        logs_the_toolchain, recorded_setup, source_urls)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RECIPE = os.path.join(HERE, "recipes", "kernel-headers", "kernel-headers.recipe")
@@ -61,17 +63,19 @@ def test_headers_are_built_for_arm64_without_rsync(text):
     assert "%(includedir)s" in code
 
 
-def test_build_requirements_are_package_names(text):
+def test_build_requirements_name_the_stage_one_toolchain(text):
     lines = [l.strip() for l in text.splitlines()]
     assert lines.count("clearBuildReqs()") == 1
     assert lines.index("clearBuildReqs()") < lines.index("buildRequires = [")
-    reqs = attr(class_of(text), "buildRequires")
-    assert len(reqs) == len(set(reqs))
-    need = {"gcc", "make", "glibc-devel", "binutils", "conary", "conary-policy",
-            "bash", "coreutils", "filesystem", "findutils", "gawk", "grep",
-            "sed", "tar", "xz", "diffutils"}
-    assert need <= set(reqs), sorted(need - set(reqs))
-    assert not [r for r in reqs if ":" in r]
+    check_stage2_requirements(attr(class_of(text), "buildRequires"), [])
+    logs_the_toolchain(text)
+
+
+def test_only_the_top_of_the_tree_is_documentation(text):
+    # not the hundreds of README files of the kernel tree
+    calls = recorded_setup(text)[2]
+    assert [(a, k) for n, a, k in calls if n == "AutoDoc"] == [
+        ((), {"exceptions": ["/[^/]+/.*"]})]
 
 
 def test_not_a_capsule_recipe(text):

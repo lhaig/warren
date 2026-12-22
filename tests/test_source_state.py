@@ -178,10 +178,12 @@ def test_stage_config_labels_and_install_label_path():
         "toolchain-stage1.txt", "localhost@warren:1-stage1",
         "localhost@warren:tools localhost@warren:1-stage1 "
         "localhost@bootstrap:fc45 localhost@bootstrap:fc45-devel")
+    # fc45-devel last: make, patch and tar are only there; :1 and :1-devel are
+    # not on the path, so a chroot never holds two builds of a library
     assert source_state.stage_config("2") == (
         "toolchain-stage2.txt", "localhost@warren:1",
         "localhost@warren:tools localhost@warren:1-stage1 "
-        "localhost@bootstrap:fc45")
+        "localhost@bootstrap:fc45 localhost@bootstrap:fc45-devel")
     with pytest.raises(ValueError):
         source_state.stage_config("3")
 
@@ -425,3 +427,89 @@ def test_toolchain_check_command(tmp_path, capsys):
     assert "no toolchain capsule" in capsys.readouterr().out
     f.write_text(CLEAN_ROOT + "glibc=localhost@bootstrap:fc45/1-1-1\n")
     assert source_state.main(["refuse-toolchain-capsules", str(f)]) == 1
+
+
+# ---- the stage-2 build root (build-source.sh, task 14.1) ----
+
+# the installing blocks of two real jobs: the stage-2 dry run of m4, and the
+# stage-1 build of glibc, whose chroot held the capsule glibc and gcc
+STAGE2_ROOT = "rmake-installing-stage2-m4.log"
+CAPSULE_ROOT = "rmake-installing-stage1-glibc.log"
+
+
+def test_real_stage_two_build_root_passes_with_the_libxcrypt_capsule_only():
+    text = fixture(STAGE2_ROOT)
+    troves = source_state.check_toolchain_troves(text, allow=("libxcrypt",))
+    assert ("libxcrypt", "localhost@bootstrap:fc45") in troves
+    for name in ("gcc", "glibc", "binutils", "kernel-headers"):
+        assert (name, "localhost@warren:1-stage1") in troves
+    with pytest.raises(ValueError) as exc:
+        source_state.check_toolchain_troves(text)
+    assert str(exc.value) == ("toolchain capsules: "
+                              "libxcrypt=localhost@bootstrap:fc45")
+
+
+def test_real_capsule_build_root_is_refused_and_every_capsule_named():
+    with pytest.raises(ValueError) as exc:
+        source_state.check_toolchain_troves(fixture(CAPSULE_ROOT),
+                                            allow=("libxcrypt",))
+    said = str(exc.value)
+    for name, label in (("gcc", "fc45-devel"), ("glibc", "fc45"),
+                        ("glibc-devel", "fc45-devel"),
+                        ("libxcrypt-devel", "fc45-devel"), ("libgcc", "fc45")):
+        assert "%s=localhost@bootstrap:%s" % (name, label) in said
+    assert "libxcrypt=" not in said
+
+
+@pytest.mark.parametrize("line", [
+    "libxcrypt=localhost@bootstrap:fc45/4.5.2-1-1",
+    "  libxcrypt:rpm=localhost@bootstrap:fc45/4.5.2-1-1"])
+def test_the_allowance_takes_the_runtime_capsule_as_package_and_rpm(line):
+    source_state.check_toolchain_troves(CLEAN_ROOT + line + "\n",
+                                        allow=("libxcrypt",))
+
+
+@pytest.mark.parametrize("line", [
+    "libxcrypt-devel=localhost@bootstrap:fc45-devel/4.5.2-1-1",
+    "  libxcrypt-devel:rpm=localhost@bootstrap:fc45-devel/4.5.2-1-1",
+    "libxcrypt=localhost@bootstrap:fc45-devel/4.5.2-1-1",
+    "  libxcrypt:devel=localhost@bootstrap:fc45/4.5.2-1-1",
+    "glibc=localhost@bootstrap:fc45/2.44-2-1"])
+def test_the_allowance_is_no_wider(line):
+    with pytest.raises(ValueError, match="toolchain capsules"):
+        source_state.check_toolchain_troves(CLEAN_ROOT + line + "\n",
+                                            allow=("libxcrypt",))
+
+
+def test_toolchain_check_command_takes_the_allowance(tmp_path):
+    f = tmp_path / "troves"
+    f.write_text(CLEAN_ROOT + "libxcrypt=localhost@bootstrap:fc45/1-1-1\n")
+    cmd = ["refuse-toolchain-capsules", str(f)]
+    assert source_state.main(cmd) == 1
+    assert source_state.main(cmd + ["--allow", "libxcrypt"]) == 0
+    assert source_state.main(cmd + ["--allow", "glibc"]) == 1
+
+
+@pytest.mark.parametrize("troves, said", [
+    ("gmp=6.3.0-2-1\n  gmp:lib=6.3.0-2-1\n", "yes"),
+    ("gmp=6.3.0-1-1\n  gmp:rpm=6.3.0-1-1\n", "no"),
+    ("gmp=6.3.0-1-1\n  gmp:rpm=6.3.0-1-1\ngmp=6.3.0-2-1\n  gmp:lib=6.3.0-2-1\n",
+     "yes"),
+    ("", "no")])
+def test_has_binary_says_whether_a_source_built_binary_is_listed(
+        tmp_path, capsys, troves, said):
+    f = tmp_path / "rq"
+    f.write_text(troves)
+    assert source_state.main(["has-binary", "gmp", str(f)]) == 0
+    assert capsys.readouterr().out == said + "\n"
+
+
+def test_the_stage_two_list_maps_each_package_to_its_label():
+    # FR-12: what a later root needs on :1, build-only packages on :1-devel.
+    # A package on the wrong label cannot be taken back
+    with open(os.path.join(HERE, "toolchain-stage2.txt")) as f:
+        listed = source_state.read_stage_list(f.read(), "2")
+    run, devel = "localhost@warren:1", "localhost@warren:1-devel"
+    assert listed == [
+        ("kernel-headers", devel), ("m4", devel), ("gmp", run), ("mpfr", run),
+        ("libmpc", devel), ("binutils", devel), ("glibc", run), ("gcc", run)]

@@ -47,6 +47,46 @@ def code_of(text):
                      if not l.lstrip().startswith("#"))
 
 
+# the stage-1 toolchain a stage-2 recipe names, by component: the bare names
+# binutils and glibc-devel are Fedora capsules
+TOOLCHAIN = [
+    "gcc:runtime", "gcc:devel", "gcc:devellib", "gcc:lib",
+    "glibc:runtime", "glibc:lib", "glibc:devel", "glibc:devellib",
+    "binutils:runtime", "binutils:lib", "kernel-headers:devel"]
+# names a stage-2 recipe must not ask for: capsules, and tcl:devellib, which
+# requires the capsule glibc-devel
+NOT_IN_STAGE2 = {"gcc", "gcc-c++", "libstdc++-devel", "glibc-devel",
+                 "binutils", "tcl:devel", "tcl:devellib"}
+
+
+def check_stage2_requirements(reqs, others):
+    """REQS are the toolchain components, the components OTHERS, and plain
+    names, none of them a toolchain capsule."""
+    assert len(reqs) == len(set(reqs))
+    assert not NOT_IN_STAGE2 & set(reqs), sorted(NOT_IN_STAGE2 & set(reqs))
+    assert {r for r in reqs if ":" in r} == set(TOOLCHAIN) | set(others)
+    need = {"make", "conary", "conary-policy", "bash", "coreutils",
+            "filesystem", "findutils", "gawk", "grep", "sed", "tar", "xz",
+            "diffutils"}
+    assert need <= set(reqs), sorted(need - set(reqs))
+
+
+def logs_the_toolchain(text):
+    """Assert that one step of setup() logs the compiler, assembler, linker and
+    libc that build the package, before anything is configured or made."""
+    _, _, calls = recorded_setup(text)
+    parts = ("gcc --version | head -n 1", "as --version | head -n 1",
+             "ld --version | head -n 1",
+             "conary query --full-versions gcc:runtime binutils:runtime "
+             "glibc:lib", "sha256sum", "/usr/lib64/libc.so.6")
+    log = [i for i, (n, a, _) in enumerate(calls)
+           if n == "Run" and all(p in a[0] for p in parts)]
+    build = [i for i, (n, a, _) in enumerate(calls)
+             if n in ("Configure", "Make")
+             or n == "Run" and "../configure" in a[0]]
+    assert len(log) == 1 and build and log[0] < build[0]
+
+
 class _Macros:
     """Stands for r.macros: attributes are what the recipe set, format()
     expands %(name)s the way Conary does (unknown names stay)."""

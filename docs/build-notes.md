@@ -1180,14 +1180,29 @@ run a stage yet.
 |---|---|---|---|
 | `localhost@warren:tools` | conary, conary-policy | `commit-tools.sh` | |
 | `localhost@warren:1-stage1` | stage-1 toolchain, built against fc45 | `STAGE=1` | tools, 1-stage1, fc45, fc45-devel |
-| `localhost@warren:1` | stage-2 runtime packages | `STAGE=2` | tools, 1-stage1, fc45 |
+| `localhost@warren:1` | stage-2 runtime packages | `STAGE=2` | tools, 1-stage1, fc45, fc45-devel |
 | `localhost@warren:1-devel` | stage-2 build-only packages | `STAGE=2`, names declared `devel` | as `:1` |
 
 (all `localhost@warren:`/`localhost@bootstrap:` labels are written in full in the
 configuration; `fc45` is `localhost@bootstrap:fc45`.) Only troves built from
-`recipes/` are on a Warren label: no capsule ever lands on one. Whether stage 2
-also needs `fc45-devel` for non-toolchain build requirements is decided with
-the stage-2 build-root check (task 14.1).
+`recipes/` are on a Warren label: no capsule ever lands on one.
+
+Stage 2 keeps `fc45-devel` on its path, last, because `make`, `patch`, `tar`,
+`bzip2` and `ed` exist only there; the build-root check below is what keeps the
+toolchain capsules of that label out. `:1` and `:1-devel` are **not** on the
+path: every stage-2 package is built by, and links against, the stage-1 troves
+only, so that no chroot holds two versions of a library. (This closes the open
+point of task 12.2. It differs from the wording "builds search both" in FR-12
+of the PRD: the two labels are searched by installs, not by stage-2 builds.)
+
+**Stage 1 is frozen.** The recipes as built for stage 1 are Warren commit
+`308a258` and the `:source` troves on `localhost@warren:1-stage1` (the latter
+are exact; gcc's recipe got a fix to its symbol version check after its source
+was committed). Since the
+recipes now describe stage 2, a plain `STAGE=1` run would commit them over
+stage 1; it stops instead, before any commit, when a listed package has a
+source-built binary on 1-stage1 and its recipe differs from the label's.
+`STAGE1_REBUILD=1` overrides this. `DRY_RUN_ONLY` is not affected.
 
 The list files are `toolchain-stage1.txt` and `toolchain-stage2.txt`, in build
 order, one `NAME [runtime|devel]` per line, `#` starts a comment; `runtime`
@@ -1726,8 +1741,8 @@ twelve packages and commits nothing (13 s).
 **The recipe differs from the label.** After the commit the recipe was changed
 in two places, and `gcc:source=16.2.0-1` has neither: the symbol version check
 (see rpm: provisions) and a guard against the source gcc in the build chroot
-(see Rebuilding gcc). So `build-source.sh STAGE=1` now plans a commit of gcc,
-and its dry run stops at the guard, so nothing is committed.
+(see Rebuilding gcc). Superseded by stage 2: the guard is now the reverse, and
+`build-source.sh STAGE=1` stops at the stage-1 freeze before it builds anything.
 16.2.0-1 was accepted as it is on 2026-12-22, without a second source count:
 stage 2 builds gcc again, with the working recipe's check.
 
@@ -1783,9 +1798,9 @@ no gcc. Now the resolver adds the source `gcc` (:runtime, :devel, :devellib,
 provides these, and 1-stage1 is ahead of fc45-devel. Naming the label in
 buildRequires (`gcc=@bootstrap:fc45-devel`) does not change that. The two
 compilers own the same paths and the source one was the `gcc` that ran. The
-recipe now stops such a cook (`conary query gcc:runtime`). A rebuild needs a
-way to keep the source gcc out of the chroot, or a decision to bootstrap with
-it, which departs from FR-11.
+recipe then stopped such a cook (`conary query gcc:runtime`). Superseded by
+stage 2: the recipe now requires `gcc:runtime` of 1-stage1 as its compiler and
+refuses the capsules, so any rebuild of gcc is made by the stage-1 gcc.
 
 **Packaging.**
 
@@ -1892,6 +1907,169 @@ libstdc++, libgcc, libgomp, libatomic, libasan and libubsan against the trove,
 - A recipe that names the capsule `glibc-devel` still pulls in the capsule
   glibc (above).
 - `check-stage1-chroot.sh` shows the deny check to reuse.
+
+#### Stage 2: the toolchain rebuilt by the stage-1 toolchain (task 14.1)
+
+`toolchain-stage2.txt`, in build order:
+
+| Name | Label |
+|---|---|
+| kernel-headers | `localhost@warren:1-devel` |
+| m4 | `localhost@warren:1-devel` |
+| gmp | `localhost@warren:1` |
+| mpfr | `localhost@warren:1` |
+| libmpc | `localhost@warren:1-devel` |
+| binutils | `localhost@warren:1-devel` |
+| glibc | `localhost@warren:1` |
+| gcc | `localhost@warren:1` |
+
+tcl, expect, dejagnu and bison are not rebuilt (FR-12). Commands, from the
+conary checkout:
+
+```
+devenv/run-rmake --root env REPO_MODE=hosted STAGE=2 DRY_RUN_ONLY=NAME \
+    RMAKE_BUILD_TIMEOUT=14400 bash /distro/build-source.sh /distro/work
+devenv/run-rmake --root env REPO_MODE=hosted STAGE=2 \
+    RMAKE_BUILD_TIMEOUT=14400 bash /distro/build-source.sh /distro/work
+```
+
+**Build-root check.** On the dry run, before the source commit, and on the real
+job, before `rmake commit`, `STAGE=2` reads the `installing N of M:` blocks of
+the job (top-level troves and components), prints them, and runs
+`source_state.py refuse-toolchain-capsules FILE --allow libxcrypt`. It stops
+the script, committing nothing, when a toolchain name comes from a
+`localhost@bootstrap:` label or when no toolchain trove from 1-stage1 is
+listed. The deny set and the libxcrypt exception are in `build-roots.md`.
+Positive control against real rMake: a dry run of a copy of the m4 recipe that
+asks for `glibc-devel` was refused:
+
+```
+source_state: toolchain capsules: glibc-common=localhost@bootstrap:fc45,
+  glibc-devel=localhost@bootstrap:fc45-devel,
+  glibc-minimal-langpack=localhost@bootstrap:fc45, glibc=localhost@bootstrap:fc45,
+  kernel-headers=localhost@bootstrap:fc45-devel,
+  libxcrypt-devel=localhost@bootstrap:fc45-devel
+build-source: m4: the build root of the dry run is not free of the Fedora
+  toolchain; nothing is committed
+```
+
+**Recipes.** Every recipe of the eight now names components of the source
+troves (`gcc:runtime`, `gcc:devel`, `gcc:devellib`, `gcc:lib`,
+`glibc:runtime`, `glibc:lib`, `glibc:devel`, `glibc:devellib`,
+`binutils:runtime`, `binutils:lib`, `kernel-headers:devel`) instead of `gcc`,
+`gcc-c++`, `libstdc++-devel`, `glibc-devel` and `binutils`, and logs the
+compiler, assembler, linker, libc trove and the checksum of `libc.so.6` before
+it builds. Other changes:
+
+| Package | Change besides the build requirements and the log step |
+|---|---|
+| kernel-headers | `AutoDoc` excludes everything below the top directory (`:supdoc` holds COPYING and README) |
+| m4 | `strip -g`; configure variable `ac_cv_func_posix_spawn_file_actions_addchdir=yes` (below) |
+| gmp | `strip -g`; `AutoDoc` excludes the mpn READMEs |
+| mpfr, libmpc | `strip -g` |
+| binutils | `strip -g`; `merge4` and `Build pr26094-1` removed from `expected-fail.txt` (they pass with the stage-1 gcc) |
+| glibc | `strip -g` |
+| gcc | the guard is reversed: the compiler must be `gcc:runtime` 16.2.0 of 1-stage1, and no `gcc`, `cpp`, `gcc-c++` or `libstdc++-devel` capsule may be installed |
+
+No configure or compiler flag of a package changed besides the m4 variable.
+gmp's header still gives the missing `gcc-c++` capsule as the reason for no
+`--enable-cxx`. That held for stage 1 only; g++ is in the stage-2 chroot, and
+the option stays off so that both stages are configured alike. The comment is to
+be corrected at the next rebuild of gmp.
+
+**m4 and posix_spawn.** 1-stage1's glibc is built with its own kernel-headers
+and headers of glibc 2.44, whose `spawn.h` redirects
+`posix_spawn_file_actions_addchdir` to the `_np` symbol. gnulib decides the
+function is missing and replaces it with a wrapper that, after the redirect,
+calls itself; `make check` hangs in `test-posix_spawn_file_actions_addchdir`.
+Stage 1 was not affected because the fc45-devel `glibc-devel` capsule's header
+has no such redirect. Any later package that uses gnulib's posix_spawn modules
+needs the same variable.
+
+**Result (2026-12-22).** One source count and one binary per name, no `:rpm`
+component, nothing else on either label. A second `STAGE=2` run skipped all
+eight in 12 s. The trove list of 1-stage1 (99 lines) is unchanged.
+
+| Binary | Label | Components | Dry run / commit build (s) | Troves in the chroot |
+|---|---|---|---|---|
+| kernel-headers=7.3.3-1-1 | 1-devel | devel, supdoc | 375 / 532 | 272 |
+| m4=1.4.21-1-1 | 1-devel | doc, locale, runtime, supdoc | 331 / 167 | 274 |
+| gmp=6.3.0-1-1 | 1 | devel, devellib, doc, lib, supdoc | 111 / 223 | 276 |
+| mpfr=4.2.2-1-1 | 1 | devel, devellib, doc, lib, supdoc | 119 / 308 | 276 |
+| libmpc=1.4.1-1-1 | 1-devel | devel, devellib, doc, lib, supdoc | 197 / 73 | 278 |
+| binutils=2.47-1-1 | 1-devel | devel, devellib, doc, lib, locale, runtime, supdoc | 449 / 308 | 286 |
+| glibc=2.44-1-1 | 1 | config, data, devel, devellib, lib, locale, runtime, supdoc | 1328 / 1571 | 279 |
+| gcc=16.2.0-1-1 | 1 | data, devel, devellib, doc, lib, runtime, supdoc | 1710 / 1700 | 292 |
+
+The whole run took 9679 s; the times include waiting for rMake's dispatcher on
+a loaded host. Every job's chroot had `gcc:runtime`, `binutils:runtime` and the
+one `glibc` of 1-stage1; make and tar came from fc45-devel, and the only
+toolchain-named capsule was libxcrypt. Each build log records gcc 16.2.0, as
+and ld 2.47.20260726 and `libc.so.6` with SHA-256 `08f31310...e55d`.
+
+| Testsuite | Stage 1 | Stage 2 |
+|---|---|---|
+| m4 | 382: 311 pass, 71 skip | the same |
+| gmp | 178: 177 pass, 1 skip | the same |
+| mpfr, libmpc | 198 pass, 75 pass | the same |
+| gas | 1248 pass, 10 unsupported | the same |
+| ld | 1899 pass, 6 unexpected, 9 xfail, 25 untested, 157 unsupported | 2271 pass, 4 unexpected, 13 xfail, 3 untested, 156 unsupported |
+| binutils | 283 pass, 1 xfail, 3 untested, 6 unsupported | the same |
+| gcc execute.exp | 24628 pass, 67 unsupported | the same |
+| g++ eh | 884 pass, 41 unsupported | the same |
+| glibc | 6024 PASS, 264 UNSUPPORTED, 16 XFAIL | 6074 PASS, 202 UNSUPPORTED, 16 XFAIL |
+
+No testsuite has a failure outside its expected-fail list. ld and glibc run
+more tests because g++ is in the chroot. gcc's bootstrap comparison succeeded,
+and its symbol version check ran in a cook for the first time and passed. Its
+output, the versions read from the built libraries:
+
+```
+libasan.so.8:
+libatomic.so.1: LIBATOMIC_1.0 LIBATOMIC_1.1 LIBATOMIC_1.2
+libgcc_s.so.1: GCC_11.0 GCC_13.0.0 GCC_14.0 GCC_14.0.0 GCC_16.0 GCC_3.0
+  GCC_3.3 GCC_3.3.1 GCC_3.4 GCC_3.4.2 GCC_3.4.4 GCC_4.0.0 GCC_4.2.0
+  GCC_4.3.0 GCC_4.5.0 GCC_4.7.0 GCC_7.0.0 GLIBC_2.0
+libgomp.so.1: GOACC_2.0 GOACC_2.0.1 GOACC_2.0.2 GOMP_1.0 GOMP_2.0 GOMP_3.0
+  GOMP_4.0 GOMP_4.0.1 GOMP_4.5 GOMP_5.0 GOMP_5.0.1 GOMP_5.1 GOMP_5.1.1
+  GOMP_5.1.2 GOMP_5.1.3 GOMP_6.0 GOMP_6.0.1 GOMP_PLUGIN_1.0 GOMP_PLUGIN_1.1
+  GOMP_PLUGIN_1.2 GOMP_PLUGIN_1.3 GOMP_PLUGIN_1.4 OACC_2.0 OACC_2.0.1
+  OACC_2.5 OACC_2.5.1 OACC_2.6 OACC_2.6.1 OMP_1.0 OMP_2.0 OMP_3.0 OMP_3.1
+  OMP_4.0 OMP_4.5 OMP_5.0 OMP_5.0.1 OMP_5.0.2 OMP_5.1 OMP_5.1.1 OMP_5.2
+libubsan.so.1:
+```
+
+**Requirements.** `conary update --resolve --test` with the install label path
+`:1 :1-devel fc45` resolves all eight (with `zlib-ng-compat` from fc45): no
+requirement of the stage-2 troves needs 1-stage1.
+
+**Files against stage 1** (`compare-files` and `rq --lsl`). The paths, modes,
+owners and link targets are equal, except:
+
+- kernel-headers: 133 READMEs less under `/usr/share/doc`.
+- gmp: 35 READMEs less under `/usr/share/doc`.
+- Sizes: stage 1 was not stripped (gcc apart) and stage 2 is (`strip -g`):
+  m4 979192 to 240560 bytes for `/usr/bin/m4`, `libc.so.6` 10951312 to
+  2190416, `libgmp.so` 2299920 to 523856, `ld.bfd` 5747616 to 2719104. 27
+  files of binutils and 306 of glibc differ in size (ELF objects, static and
+  shared libraries). gcc's 1627 files have the same sizes in both stages.
+  Contents were not compared byte for byte; that is task 14.2.
+
+**Branch protection is lost in stage 2 (open).** The stage-1 gcc is built
+without branch protection for its target libraries: none of the 398 objects of
+its `libgcc.a` carries the AArch64 BTI/PAC/GCS property. The linker keeps the
+property only if every input has it, so glibc's configure reports "toolchain
+is enabled to support BTI... no" (stage 1: yes) and the stage-2 `libc.so.6`
+and dynamic loader are not marked, while stage 1's are. The kernel then does
+not enforce BTI or GCS for them. Nothing in stage 2 can repair this without
+changing the frozen stage-1 compiler or forcing the marking over unmarked
+code. The stage-2 gcc on `localhost@warren:1` has the same gap (0 of 398 objects
+of its `libgcc.a`; `libgcc_s.so.1` and `libstdc++.so.6` are unmarked too), so
+every program linked by it is unmarked, also when it is compiled with
+`-mbranch-protection=standard`. Fedora's `libgcc.a` has the property on 125 of
+398 objects, and its gcc links a marked program with that option. Fixing it means building gcc's target libraries with
+`-mbranch-protection=standard` (or `--enable-standard-branch-protection`) and
+rebuilding what that compiler built.
 
 ## The devel label (commit-devel.sh)
 

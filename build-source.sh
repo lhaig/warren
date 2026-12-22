@@ -47,19 +47,30 @@
 # each to a Warren label instead of localhost@bootstrap:fc45:
 #   STAGE=1  localhost@warren:1-stage1  ILP: tools 1-stage1 fc45 fc45-devel
 #   STAGE=2  localhost@warren:1 (runtime) or localhost@warren:1-devel (a name
-#            declared devel); ILP: tools 1-stage1 fc45
+#            declared devel); ILP: tools 1-stage1 fc45 fc45-devel
 # A listed name without recipes/NAME/NAME.recipe, or with a capsule recipe,
 # stops the script before anything starts.  Before `rmake commit` the job's
 # changeset is checked, and after it the label: an :rpm component or a capsule
-# file on either is fatal (source_state.py refuse-capsules).  rMake's tools
-# check for the stage-2 build root is a separate task.
+# file on either is fatal (source_state.py refuse-capsules).
+#
+# STAGE=2 checks the build root: the installing blocks of the dry run, before
+# the source commit, and of the job, before `rmake commit`, are printed and
+# must hold no toolchain capsule (source_state.py refuse-toolchain-capsules;
+# the libxcrypt runtime capsule, which Fedora's python3 and coreutils need, is
+# the one exception), else the script stops before that commit.
+#
+# STAGE=1 is frozen: a package that has a binary on 1-stage1 and whose recipe
+# differs from the label's stops the run before anything is built.  Stage 1 was
+# built from the recipes of Warren commit 308a258 (and the :source troves of
+# the label).  STAGE1_REBUILD=1 commits new source counts anyway; DRY_RUN_ONLY
+# is not affected.
 #
 # DRY_RUN_ONLY=NAME builds the recipe of that one package in the dry run only
 # (nothing is committed, no other package is looked at) and logs the chroot.
 # With KEEP_DRY_CHANGESET=FILE the dry run's changeset is also copied to FILE,
 # for check-stage1-chroot.sh to install before anything is committed.
 #
-# Environment: STAGE, REPO_MODE, REPO_URL, DISTRO (/distro), RMAKE_SRC (/rmake),
+# Environment: STAGE, STAGE1_REBUILD, REPO_MODE, REPO_URL, DISTRO (/distro), RMAKE_SRC (/rmake),
 # SRC (/src), POLICY (/policy), RMAKE_BUILD_TIMEOUT (seconds, default 1800),
 # RMAKE_NODE_LOG (default /var/log/rmake/rmake-node.log).
 set -euo pipefail
@@ -187,6 +198,29 @@ for p in conary conary-policy; do
 done
 log "conary and conary-policy found on $TOOLS_LABEL"
 
+# the STAGE=1 freeze, for every listed name before any is built: a recipe that
+# differs from the label's, of a package that has a binary there, is refused.
+# A label that cannot be read is an error, never "no binary"
+if [ "$STAGE" = 1 ] && [ -z "${DRY_RUN_ONLY:-}" ] && [ "${STAGE1_REBUILD:-}" != 1 ]; then
+    for name in "${names[@]}"; do
+        LABEL=${name_label[$name]}
+        state=$(csrc recipe-state "$name") || die "cannot compare the recipe of $name with the label"
+        [ "$state" = commit ] || continue
+        rc=0
+        csrc rq "$name" --troves --all-versions --install-label "$LABEL" \
+            > "$SCRATCH/frozen.troves" 2> "$SCRATCH/frozen.err" || rc=$?
+        case $(python3 "$HERE/source_state.py" query-status "$rc" "$SCRATCH/frozen.err") in
+        notfound) continue ;;
+        ok) ;;
+        *) cat "$SCRATCH/frozen.err" >&2; die "cannot read $name from $LABEL" ;;
+        esac
+        has=$(python3 "$HERE/source_state.py" has-binary "$name" "$SCRATCH/frozen.troves") ||
+            die "cannot read $name from $LABEL"
+        [ "$has" = no ] ||
+            die "stage 1 is frozen: $name has a binary on $LABEL and recipes/$name/$name.recipe differs from the label's $name:source; stage 1 was built from the recipes of Warren commit 308a258 (and the :source troves of the label).  Set STAGE1_REBUILD=1 to commit a new source count there"
+    done
+fi
+
 total_start=$SECONDS
 started=
 start_rmake() {
@@ -222,6 +256,17 @@ wait_job() {
     local state
     state=$(rmake query "$1" --info | tr -s ' ' | head -n 1)
     [[ $state =~ State:\ +Built ]] || die "job $1 is not Built ($state)"
+}
+# check_build_root JOB WHICH OUTCOME: STAGE=2 only.  Print the troves of JOB's
+# chroot and die, saying OUTCOME, unless they hold no toolchain capsule
+check_build_root() {
+    [ "$STAGE" = 2 ] || return 0
+    rmake query "$1" --info --troves --logs > "$SCRATCH/root.info" 2>&1 || die "rmake query of job $1 failed"
+    python3 "$HERE/source_state.py" installing-blocks "$SCRATCH/root.info" > "$SCRATCH/root.troves" ||
+        die "cannot read the chroot troves of job $1"
+    sed "s/^/source: $2 installing: /" "$SCRATCH/root.troves"
+    python3 "$HERE/source_state.py" refuse-toolchain-capsules "$SCRATCH/root.troves" --allow libxcrypt ||
+        die "$name: the build root of the $2 is not free of the Fedora toolchain; $3"
 }
 job_of() { grep -oE 'Job [0-9]+|job [0-9]+|^[0-9]+$' "$1" | grep -oE '[0-9]+' | tail -n 1; }
 
@@ -268,6 +313,7 @@ for name in "${names[@]}"; do
         djob=$(job_of "$SCRATCH/dry.out")
         [ -n "$djob" ] || die "no job id in the build output of the dry run"
         wait_job "$djob"
+        check_build_root "$djob" "dry run" "nothing is committed"
         if [ "${DRY_RUN_ONLY:-}" = "$name" ]; then
             log "$name: dry run built (job $djob, $((SECONDS - dstart))s); DRY_RUN_ONLY, nothing is committed"
             rmake query "$djob" --info --troves --logs > "$SCRATCH/dry.info" 2>&1 || die "rmake query of job $djob failed"
@@ -282,7 +328,8 @@ for name in "${names[@]}"; do
             python3 "$HERE/source_state.py" buildreq-labels "$SCRATCH/dry.info" | while IFS=$'\t' read -r n l; do
                 log "dry run buildreqs from $n $l"
             done
-            python3 "$HERE/source_state.py" installing-blocks "$SCRATCH/dry.info" | sed 's/^/source: dry run installing: /'
+            [ "$STAGE" = 2 ] ||
+                python3 "$HERE/source_state.py" installing-blocks "$SCRATCH/dry.info" | sed 's/^/source: dry run installing: /'
             continue
         fi
         log "$name: dry run built (job $djob, $((SECONDS - dstart))s); committing the source"
@@ -301,6 +348,7 @@ for name in "${names[@]}"; do
     wait_job "$job"
     build_secs=$((SECONDS - bstart))
     log "$name: built (job $job) in ${build_secs}s"
+    check_build_root "$job" job "the binary is not committed (its source is already on the label)"
     if [ -n "$STAGE" ]; then
         # no capsule goes onto a Warren label.  `rmake query --troves` hides
         # the components, so the check reads the job's changeset
@@ -320,7 +368,8 @@ for name in "${names[@]}"; do
         # real output the parsers' fixtures are made from.  Only the blocks:
         # the rest of the log is printed before the secret scan
         sed 's/^/source: job troves: /' "$SCRATCH/job.troves"
-        python3 "$HERE/source_state.py" installing-blocks "$SCRATCH/job.info" | sed 's/^/source: job installing: /'
+        [ "$STAGE" = 2 ] ||
+            python3 "$HERE/source_state.py" installing-blocks "$SCRATCH/job.info" | sed 's/^/source: job installing: /'
     else
         # the troves of the chroot, by label: where the build requirements came from
         sed -n 's|^ *[A-Za-z0-9_.+-]*\(:[a-z]*\)\{0,1\}=\(localhost@[A-Za-z0-9._-]*:[A-Za-z0-9._-]*\)/.*|\2|p' "$SCRATCH/poll.out" |

@@ -1,7 +1,7 @@
 """recipes/{m4,gmp,mpfr,libmpc,tcl,expect,dejagnu,binutils,bison,
 glibc,gcc}/*.recipe: the
 pinned sources and the builds of the stage-1 toolchain (tasks 12.4, 13.1 to
-13.3).
+13.3), and of the packages stage 2 rebuilds with it (task 14.1).
 One table, one test per rule; PROFILE says where a package differs."""
 import hashlib
 import os
@@ -11,8 +11,9 @@ import subprocess
 
 import pytest
 
-from recipe_ast import (attr, checksum_before_extraction, class_of, code_of,
-                        recorded_setup, source_urls)
+from recipe_ast import (attr, check_stage2_requirements,
+                        checksum_before_extraction, class_of, code_of,
+                        logs_the_toolchain, recorded_setup, source_urls)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -139,6 +140,9 @@ PINNED = {
 }
 NAMES = list(PINNED)
 NEW = ["tcl", "expect", "dejagnu", "binutils"]
+# rebuilt by stage 2 (kernel-headers has its own test file).  The others are
+# build tools of 1-stage1 and keep the capsule names they were built with
+REBUILT = ["m4", "gmp", "mpfr", "libmpc", "binutils", "glibc", "gcc"]
 
 # Where a package differs from the libraries (m4, gmp, mpfr, libmpc):
 #   fedora   dist-git commit of the Fedora patches and (file, SHA-256, -p level)
@@ -179,15 +183,12 @@ PROFILE = {
     # install takes install_root, not DESTDIR
     "glibc": {
         "local": ["check-results.sh", "expected-fail.txt", "version.c"],
-        "check": "make -k", "static": True, "max_expected": 60,
-        "not_required": {"binutils"}},
-    # gcc's static libraries are those of -devel; glibc and binutils are
-    # named by component only, never the capsules' bare names
+        "check": "make -k", "static": True, "max_expected": 60},
+    # gcc's static libraries are those of -devel
     "gcc": {
         "local": ["check-results.sh", "expected-fail.txt", "hello.c",
                   "hello.cc"],
-        "check": "check-gcc", "static": True,
-        "not_required": {"glibc-devel", "binutils"}},
+        "check": "check-gcc", "static": True},
 }
 
 
@@ -293,6 +294,40 @@ def test_configure_for_aarch64_without_static_libraries(name):
     assert "--enable-cxx" not in code
 
 
+@pytest.mark.parametrize("name", REBUILT)
+def test_stage_two_builds_with_the_stage1_toolchain(name):
+    reqs = attr(class_of(load(name)), "buildRequires")
+    # the toolchain is among the package's own components already, or added
+    check_stage2_requirements(reqs, PINNED[name][3])
+
+
+@pytest.mark.parametrize("name", REBUILT)
+def test_a_rebuilt_package_logs_what_builds_it(name):
+    logs_the_toolchain(load(name))
+
+
+@pytest.mark.parametrize("name", REBUILT)
+def test_a_rebuilt_package_is_stripped_with_the_strip_of_binutils(name):
+    # eu-strip is not in the chroot, and the Strip policy skips without it
+    assert recorded(name)[1].strip == "strip -g"
+
+
+def test_m4_does_not_replace_posix_spawns_addchdir():
+    # gnulib's replacement calls itself with the stage-1 glibc's spawn.h, and
+    # make check then never ends
+    _, _, calls = recorded("m4")
+    conf = [a[0] for n, a, _ in calls if n == "Configure"]
+    assert len(conf) == 1
+    assert "ac_cv_func_posix_spawn_file_actions_addchdir=yes" in conf[0].split()
+
+
+def test_gmp_takes_only_the_top_of_the_tree_as_documentation():
+    # not the README of every mpn directory
+    assert calls_of("gmp", "AutoDoc") == [
+        ((), {"exceptions": ["/[^/]+/.*"]})]
+
+
+@pytest.mark.parametrize("name", [n for n in NAMES if n not in REBUILT])
 def test_build_requirements(name):
     text = load(name)
     lines = [l.strip() for l in text.splitlines()]
@@ -303,9 +338,6 @@ def test_build_requirements(name):
     need = {"gcc", "make", "glibc-devel", "binutils", "conary", "conary-policy",
             "bash", "coreutils", "filesystem", "findutils", "gawk", "grep",
             "sed", "tar", "xz", "gzip", "diffutils"}
-    need -= prof(name, "not_required", set())
-    # where a bare name is not required, it is a capsule that must not be named
-    assert not prof(name, "not_required", set()) & set(reqs)
     assert need <= set(reqs), sorted(need - set(reqs))
     # the libraries of the same stage come from the source troves of
     # localhost@warren:1-stage1 (components), never from a capsule name: a
@@ -537,13 +569,10 @@ def test_dejagnu_runs_fedoras_check_with_its_two_excluded_tests():
     assert check == ['check-DEJAGNU RUNTESTFLAGS="--ignore pr48155.exp stats.exp"']
 
 
-def test_binutils_needs_the_testsuite_and_still_the_capsule_binutils():
+def test_binutils_needs_the_testsuite_tools():
     reqs = attr(class_of(load("binutils")), "buildRequires")
     for c in ("dejagnu:runtime", "expect:runtime", "tcl:runtime", "tcl:lib"):
         assert c in reqs
-    # the bare name is the fc45-devel capsule: the as and ld its gcc needs to
-    # build this package
-    assert "binutils" in reqs
 
 
 def test_binutils_configure_follows_fedora_where_the_dependencies_exist():
@@ -881,26 +910,51 @@ def test_gcc_stops_when_a_toolchain_capsule_is_in_the_chroot():
     assert step.startswith("conary query glibc:lib && ")
     for name in ("glibc:rpm", "glibc-common", "glibc-devel",
                  "glibc-minimal-langpack", "binutils:rpm", "gmp:rpm",
-                 "mpfr:rpm", "libmpc:rpm", "kernel-headers:rpm"):
+                 "mpfr:rpm", "libmpc:rpm", "kernel-headers:rpm", "gcc:rpm",
+                 "cpp", "gcc-c++", "libstdc++-devel"):
         assert " %s" % name in step, name
     assert "exit 1" in step
 
 
-def test_gcc_is_built_by_the_capsule_gcc_never_by_itself(tmp_path):
-    # the step is run as the cook runs it, with a conary that knows the
-    # installed components
-    fake = tmp_path / "conary"
-    fake.write_text('#!/bin/sh\ngrep -qx "$2" "%s"\n' % (tmp_path / "db"))
-    fake.chmod(0o755)
+S1 = "/localhost@warren:1-stage1/16.2.0-1-1"
+STAGE1_CHROOT = {"glibc:lib": "/localhost@warren:1-stage1/2.44-1-1",
+                 "gcc:runtime": S1}
+
+
+@pytest.mark.parametrize("change, version, ok", [
+    ({}, "16.2.0", True),
+    ({"gcc:rpm": "/localhost@bootstrap:fc45-devel/16.2.1-1-1"}, "16.2.0", False),
+    ({"cpp": "/localhost@bootstrap:fc45-devel/16.2.1-1-1"}, "16.2.0", False),
+    ({"gcc-c++": "/localhost@bootstrap:fc45-devel/16.2.1-1-1"}, "16.2.0", False),
+    ({"libstdc++-devel": "/localhost@bootstrap:fc45-devel/16.2.1-1-1"},
+     "16.2.0", False),
+    ({"gcc:runtime": None}, "16.2.0", False),
+    ({"gcc:runtime": "/localhost@warren:1/16.2.0-1-1"}, "16.2.0", False),
+    ({"gcc:runtime": "/localhost@warren:1-stage1/16.2.1-1-1"}, "16.2.0", False),
+    ({}, "16.2.1", False),
+], ids=["stage1", "gcc-capsule", "cpp-capsule", "g++-capsule",
+        "libstdc++-devel-capsule", "no-gcc", "other-label", "other-version",
+        "other-compiler-on-path"])
+def test_gcc_is_built_by_the_stage1_gcc_and_no_capsule(tmp_path, change,
+                                                       version, ok):
+    # the two guard steps run as the cook runs them, with a conary that knows
+    # the installed troves and a gcc that says its version
+    troves = dict(STAGE1_CHROOT, **change)
+    (tmp_path / "db").write_text("".join(
+        "%s=%s\n" % (n, v) for n, v in troves.items() if v))
+    for tool, body in (
+            ("conary", 'for a; do last=$a; done\ngrep "^$last=" "%s"'
+             % (tmp_path / "db")),
+            ("gcc", "echo %s" % version)):
+        f = tmp_path / tool
+        f.write_text("#!/bin/sh\n%s\n" % body)
+        f.chmod(0o755)
     env = dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]))
-    step = gcc_step("conary query gcc:runtime")
-    for installed, ok in (("gcc:rpm\n", True),
-                          ("gcc:rpm\ngcc:runtime\n", False),
-                          ("gcc:runtime\n", False)):
-        (tmp_path / "db").write_text(installed)
-        done = subprocess.run(["sh", "-ec", step], env=env,
-                              capture_output=True, text=True)
-        assert (done.returncode == 0) == ok, installed
+    done = [subprocess.run(
+        ["sh", "-ec", gcc_step(mark).replace("%(version)s", "16.2.0")],
+        env=env, cwd=tmp_path, capture_output=True, text=True)
+        for mark in ("toolchain capsule is in the chroot", "gcc.query")]
+    assert all(d.returncode == 0 for d in done) == ok, [d.stdout for d in done]
 
 
 def test_gcc_bounds_the_testsuite_and_requires_a_minimum_of_passes():

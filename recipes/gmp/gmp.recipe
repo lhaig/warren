@@ -40,20 +40,31 @@ class Gmp(CPackageRecipe):
     sha256 = 'a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898'
 
     # Build requirements by package name: the capsules' components are :rpm,
-    # not :runtime, so the defaults of CPackageRecipe do not resolve.  They are
-    # on localhost@bootstrap:fc45 (the runtime capsules), on
-    # localhost@bootstrap:fc45-devel (gcc, make, binutils, glibc-devel) and,
-    # for conary and conary-policy, which the cook in the chroot needs, on
-    # localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  The
+    # compiler, assembler, linker, libc and kernel headers are the stage-1
+    # troves of localhost@warren:1-stage1, named by component: the bare names
+    # binutils and glibc-devel are Fedora capsules, which build-source.sh
+    # STAGE=2 refuses in the chroot.  make and tar are capsules on
+    # localhost@bootstrap:fc45-devel, the other tools on
+    # localhost@bootstrap:fc45, and conary and conary-policy, which the cook in
+    # the chroot needs, on localhost@warren:tools.
     # m4:runtime is the m4 built from source (localhost@warren:1-stage1): no
     # capsule has m4.
     clearBuildReqs()
     buildRequires = [
         'm4:runtime',
-        'gcc',
-        'glibc-devel',
+        'gcc:runtime',
+        'gcc:devel',
+        'gcc:devellib',
+        'gcc:lib',
+        'glibc:runtime',
+        'glibc:lib',
+        'glibc:devel',
+        'glibc:devellib',
+        'binutils:runtime',
+        'binutils:lib',
+        'kernel-headers:devel',
         'make',
-        'binutils',
         'conary',
         'conary-policy',
         'python3',
@@ -72,16 +83,27 @@ class Gmp(CPackageRecipe):
 
     def setup(r):
         r.macros.sha256 = r.sha256
+        # eu-strip is not in the chroot, and the Strip policy would skip
+        r.macros.strip = 'strip -g'
         # the tarball is not extracted by addSource
         r.addSource('https://ftp.gnu.org/gnu/gmp/gmp-%(version)s.tar.xz')
         r.Run("echo '%(sha256)s  gmp-%(version)s.tar.xz' | sha256sum -c -")
         r.Run('tar -xJf gmp-%(version)s.tar.xz --strip-components=1')
+        # what builds this package: the stage-1 toolchain
+        r.Run('gcc --version | head -n 1 && as --version | head -n 1 && '
+              'ld --version | head -n 1 && '
+              'conary query --full-versions gcc:runtime binutils:runtime '
+              'glibc:lib && sha256sum /usr/lib64/libc.so.6')
         r.Configure('--build=aarch64-unknown-linux-gnu '
                     '--host=aarch64-unknown-linux-gnu --disable-static '
                     "CC='gcc -std=gnu17'")
         r.Make()
         r.Make('check')
         r.MakeInstall()
+        # only the files at the top of the tree are documentation: not the
+        # README files below it (a list: conary reads a tuple as one filter
+        # with a file mode)
+        r.AutoDoc(exceptions=['/[^/]+/.*'])
         # python3-pycryptodomex (a capsule python3 pulls into every chroot)
         # requires rpm: gmp[aarch-64]; only the gmp capsule provided it, so
         # the capsule was installed next to this trove.  Provide it here.

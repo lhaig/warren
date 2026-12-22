@@ -22,9 +22,9 @@
 # the loader is /lib/ld-linux-aarch64.so.1 and it searches /lib64 and
 # /usr/lib64, as Fedora's.  --libdir is not passed: compiled locales would
 # then be looked up in /usr/lib64/locale instead of /usr/lib/locale.
-# The headers are those of /usr/include (--with-headers), which the stage-1
-# kernel-headers:devel and the capsule kernel-headers both install into; the
-# cook logs the hash of linux/version.h to show which copy is there.
+# The headers are those of /usr/include (--with-headers), from the stage-1
+# kernel-headers:devel; the cook logs the hash of linux/version.h to show
+# which copy is there.
 #
 # make -k check runs in the cook before the install, with Fedora's
 # TIMEOUTFACTOR.  The first full run had 6024 passes, 264 unsupported, 16
@@ -100,24 +100,31 @@ class Glibc(CPackageRecipe):
     }
 
     # Build requirements by package name: the capsules' components are :rpm,
-    # not :runtime, so the defaults of CPackageRecipe do not resolve.  They are
-    # on localhost@bootstrap:fc45 (the runtime capsules), on
-    # localhost@bootstrap:fc45-devel (gcc, make, glibc-devel) and, for conary
-    # and conary-policy, which the cook in the chroot needs, on
-    # localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).
-    # bison, m4, kernel-headers and binutils are the source builds on
-    # localhost@warren:1-stage1, named by component: the bare names are the
-    # capsules.
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  The
+    # compiler, assembler, linker, libc and kernel headers are the stage-1
+    # troves of localhost@warren:1-stage1, named by component: the bare names
+    # binutils and glibc-devel are Fedora capsules, which build-source.sh
+    # STAGE=2 refuses in the chroot.  make and tar are capsules on
+    # localhost@bootstrap:fc45-devel, the other tools on
+    # localhost@bootstrap:fc45, and conary and conary-policy, which the cook in
+    # the chroot needs, on localhost@warren:tools.  bison
+    # and m4 are the source builds of 1-stage1.
     clearBuildReqs()
     buildRequires = [
         'bison:runtime',
         'bison:data',
         'm4:runtime',
-        'kernel-headers:devel',
+        'gcc:runtime',
+        'gcc:devel',
+        'gcc:devellib',
+        'gcc:lib',
+        'glibc:runtime',
+        'glibc:lib',
+        'glibc:devel',
+        'glibc:devellib',
         'binutils:runtime',
         'binutils:lib',
-        'gcc',
-        'glibc-devel',
+        'kernel-headers:devel',
         'make',
         'conary',
         'conary-policy',
@@ -137,6 +144,8 @@ class Glibc(CPackageRecipe):
 
     def setup(r):
         r.macros.sha256 = r.sha256
+        # eu-strip is not in the chroot, and the Strip policy would skip
+        r.macros.strip = 'strip -g'
         r.macros.sums = ''.join('%s  %s\\n' % (h, f) for f, h in
                                 sorted(r.local_sha256.items()))
         r.macros.sonames = ''.join('%s:%s\\n' % (s, v) for s, v in
@@ -154,7 +163,10 @@ class Glibc(CPackageRecipe):
               'echo "as: $(gcc -print-prog-name=as)" && '
               'echo "ld: $(gcc -print-prog-name=ld)" && '
               'ls -l /usr/include/linux/version.h && '
-              'sha256sum /usr/include/linux/version.h')
+              'sha256sum /usr/include/linux/version.h && '
+              'gcc --version | head -n 1 && '
+              'conary query --full-versions gcc:runtime binutils:runtime '
+              'glibc:lib && sha256sum /usr/lib64/libc.so.6')
         r.Run('mkdir build && cd build && { ../configure '
               '--prefix=/usr '
               '--build=aarch64-unknown-linux-gnu '

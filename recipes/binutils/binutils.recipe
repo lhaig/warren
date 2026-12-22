@@ -33,10 +33,10 @@
 #   jansson         jansson is on fc45-devel as a capsule without headers
 #   zstd, xxhash    --with-zstd=no --with-xxhash=no: libzstd has no -devel
 #                   capsule, there is no xxhash capsule
-# The build uses gcc, as and ld of the fc45-devel capsules (the bare 'binutils'
-# build requirement below is the capsule; this trove is the first binutils on
-# localhost@warren:1-stage1).  Nothing of the capsule's as or ld is in the
-# result: the in-cook checks below run the INSTALLED as and ld.
+# Stage 1 (Warren commit 308a258) was built by the gcc, as and ld of the
+# fc45-devel capsules; this recipe builds stage 2 with the gcc and binutils of
+# stage 1.  Nothing of the chroot's as or ld is in the result: the in-cook
+# checks below run the INSTALLED as and ld.
 #
 # Install like the spec (tooldir=/usr for the build, as there; the install
 # without it, so that the tooldir's contents are the ones removed): make
@@ -54,9 +54,9 @@
 # other line, a missing .sum file or a suite with no passes fails the build.
 #
 # After the install, in the cook: the installed as and ld (LD_LIBRARY_PATH on
-# the installed libdir, or they would load the capsule's libbfd and libopcodes,
+# the installed libdir, or they would load the chroot's libbfd and libopcodes,
 # which carry the same names) assemble and link a libc-free hello world that
-# is then run, and the capsule gcc, told with -B to use the installed as and
+# is then run, and the chroot's gcc, told with -B to use the installed as and
 # ld, builds and runs a C hello world.  gcc's own answer to
 # -print-prog-name=as and =ld is logged to show which programs it used.
 #
@@ -80,7 +80,7 @@ class Binutils(CPackageRecipe):
         'check-results.sh':
             'a76de2eef9cd99ded8bfd5f3a3486cf81251e8ecbca809c2791962c1cdd7a49f',
         'expected-fail.txt':
-            'a0b347263517864421f22f97330593e523f55b8dff14be29718f02961ae10ba7',
+            'dcfae455ab1c6b076ab8ca27d0f347ca596fe3d1d20e2ba338839dabb4dae33e',
         'hello.c':
             'ec5b8901fe2b2cc7860c2e530cd7f4830d363099a397b8d8ebfc933cdd373e24',
         'hello.s':
@@ -88,15 +88,16 @@ class Binutils(CPackageRecipe):
     }
 
     # Build requirements by package name: the capsules' components are :rpm,
-    # not :runtime, so the defaults of CPackageRecipe do not resolve.  They are
-    # on localhost@bootstrap:fc45 (the runtime capsules), on
-    # localhost@bootstrap:fc45-devel (gcc, make, binutils, glibc-devel) and,
-    # for conary and conary-policy, which the cook in the chroot needs, on
-    # localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).  The
-    # bare 'binutils' is the fc45-devel capsule: the as and ld that the capsule
-    # gcc needs to build this very package.  tcl, expect and dejagnu are the
-    # source builds of localhost@warren:1-stage1 (runtest and what it runs
-    # on); zlib-ng-compat is the source build on localhost@bootstrap:fc45.
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  The
+    # compiler, assembler, linker, libc and kernel headers are the stage-1
+    # troves of localhost@warren:1-stage1, named by component: the bare names
+    # binutils and glibc-devel are Fedora capsules, which build-source.sh
+    # STAGE=2 refuses in the chroot.  make and tar are capsules on
+    # localhost@bootstrap:fc45-devel, the other tools on
+    # localhost@bootstrap:fc45, and conary and conary-policy, which the cook in
+    # the chroot needs, on localhost@warren:tools.  tcl,
+    # expect and dejagnu are the source builds of 1-stage1 (runtest and what it
+    # runs on); zlib-ng-compat is the source build on localhost@bootstrap:fc45.
     clearBuildReqs()
     buildRequires = [
         'dejagnu:runtime',
@@ -109,10 +110,18 @@ class Binutils(CPackageRecipe):
         'zlib-ng-compat:devel',
         'zlib-ng-compat:devellib',
         'zlib-ng-compat:lib',
-        'gcc',
-        'glibc-devel',
+        'gcc:runtime',
+        'gcc:devel',
+        'gcc:devellib',
+        'gcc:lib',
+        'glibc:runtime',
+        'glibc:lib',
+        'glibc:devel',
+        'glibc:devellib',
+        'binutils:runtime',
+        'binutils:lib',
+        'kernel-headers:devel',
         'make',
-        'binutils',
         'conary',
         'conary-policy',
         'python3',
@@ -131,6 +140,8 @@ class Binutils(CPackageRecipe):
 
     def setup(r):
         r.macros.sha256 = r.sha256
+        # eu-strip is not in the chroot, and the Strip policy would skip
+        r.macros.strip = 'strip -g'
         r.macros.sums = ''.join('%s  %s\\n' % (h, f) for f, h in
                                 sorted(r.local_sha256.items()))
         r.macros.tarball = 'binutils-%s.tar.xz' % r.version
@@ -140,6 +151,11 @@ class Binutils(CPackageRecipe):
             r.addSource(f)
         r.Run("printf '%(sha256)s  %(tarball)s\\n%(sums)s' | sha256sum -c -")
         r.Run('tar -xJf %(tarball)s --strip-components=1')
+        # what builds this package: the stage-1 toolchain
+        r.Run('gcc --version | head -n 1 && as --version | head -n 1 && '
+              'ld --version | head -n 1 && '
+              'conary query --full-versions gcc:runtime binutils:runtime '
+              'glibc:lib && sha256sum /usr/lib64/libc.so.6')
         r.Configure('--build=aarch64-unknown-linux-gnu '
                     '--host=aarch64-unknown-linux-gnu '
                     '--target=aarch64-unknown-linux-gnu '
@@ -173,9 +189,9 @@ class Binutils(CPackageRecipe):
                  '%(libdir)s/*.la', '%(infodir)s/dir', allowNoMatch=True)
         r.Remove('%(prefix)s/aarch64-unknown-linux-gnu', recursive=True,
                  allowNoMatch=True)
-        # the installed as and ld, never the capsule's: with LD_LIBRARY_PATH
+        # the installed as and ld, never the chroot's: with LD_LIBRARY_PATH
         # on the installed libdir they load the installed libbfd and
-        # libopcodes (the capsule's have the same names in /usr/lib64)
+        # libopcodes (the chroot's have the same names in /usr/lib64)
         r.Run('D=%(destdir)s && export LD_LIBRARY_PATH=$D%(libdir)s && '
               '$D%(bindir)s/as --version | head -n 1 && '
               '$D%(bindir)s/ld --version | head -n 1 && '

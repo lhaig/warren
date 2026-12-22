@@ -19,8 +19,10 @@
 # that differ and why are listed in docs/build-notes.md.  make bootstrap (not
 # profiledbootstrap) builds the compiler three times with BOOT_CFLAGS at gcc's
 # default (-g -O2) and compares stage 2 with stage 3; the cook fails unless
-# the build log says the comparison succeeded.  The compiler of stage 1 is
-# the fc45-devel capsule gcc and gcc-c++.
+# the build log says the comparison succeeded.  Stage 1 (Warren commit
+# 308a258) was built by the fc45-devel capsules gcc and gcc-c++; this recipe
+# builds stage 2 with the stage-1 gcc of the same version and stops the cook if a capsule
+# compiler is installed.
 #
 # The chroot must hold one glibc, the source build of localhost@warren:
 # 1-stage1: glibc is named by component here, and the cook stops if a capsule
@@ -85,15 +87,22 @@ class Gcc(CPackageRecipe):
     }
 
     # Build requirements by package name: the capsules' components are :rpm,
-    # not :runtime, so the defaults of CPackageRecipe do not resolve.  gcc,
-    # gcc-c++ and libstdc++-devel are the fc45-devel capsules (the bootstrap
-    # compiler) and make is one too; conary and conary-policy are on
-    # localhost@warren:tools; zlib-ng-compat is the source build on
-    # localhost@bootstrap:fc45.  Everything else by component is a source
-    # build of localhost@warren:1-stage1: the bare names glibc-devel and
-    # binutils are capsules and are never used.
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  The
+    # compiler, assembler, linker, libc and kernel headers are the stage-1
+    # troves of localhost@warren:1-stage1, named by component: the bare names
+    # binutils and glibc-devel are Fedora capsules, which build-source.sh
+    # STAGE=2 refuses in the chroot.  make and tar are capsules on
+    # localhost@bootstrap:fc45-devel, the other tools on
+    # localhost@bootstrap:fc45, and conary and conary-policy, which the cook in
+    # the chroot needs, on localhost@warren:tools.  gmp,
+    # mpfr, libmpc, tcl, expect and dejagnu are the source builds of 1-stage1;
+    # zlib-ng-compat is the source build on localhost@bootstrap:fc45.
     clearBuildReqs()
     buildRequires = [
+        'gcc:runtime',
+        'gcc:devel',
+        'gcc:devellib',
+        'gcc:lib',
         'glibc:runtime',
         'glibc:lib',
         'glibc:devel',
@@ -120,9 +129,6 @@ class Gcc(CPackageRecipe):
         'tcl:runtime',
         'tcl:lib',
         'tcl:data',
-        'gcc',
-        'gcc-c++',
-        'libstdc++-devel',
         'make',
         'conary',
         'conary-policy',
@@ -160,24 +166,27 @@ class Gcc(CPackageRecipe):
         r.Run('conary query glibc:lib && '
               'for t in glibc:rpm glibc-common glibc-devel '
               'glibc-minimal-langpack binutils:rpm gmp:rpm mpfr:rpm '
-              'libmpc:rpm kernel-headers:rpm; do '
+              'libmpc:rpm kernel-headers:rpm gcc:rpm cpp gcc-c++ '
+              'libstdc++-devel; do '
               'if conary query $t > /dev/null 2>&1; then '
               'echo "a toolchain capsule is in the chroot: $t"; exit 1; fi; '
               'done; echo "no toolchain library capsule in the chroot"')
-        # The capsule compiler builds this gcc, not an earlier build of it.
-        # Once a gcc is on 1-stage1 the resolver takes it too, for the
-        # capsules' rpm: gcc, cpp and libgcc, so a rebuild stops here
-        # (docs/build-notes.md)
-        r.Run('conary query gcc:rpm > /dev/null && '
-              'if conary query gcc:runtime > /dev/null 2>&1; then '
-              'echo "the stage-1 gcc is in the chroot"; exit 1; fi')
+        # The compiler is the stage-1 gcc of this version: its trove is
+        # installed, and it is what gcc on the PATH says it is (the guard above
+        # refuses the capsules, which own the same paths)
+        r.Run('conary query --full-versions gcc:runtime > gcc.query && '
+              'cat gcc.query && grep -q '
+              '"^gcc:runtime=/\\{0,1\\}localhost@warren:1-stage1/%(version)s-" '
+              'gcc.query && [ "$(gcc -dumpfullversion)" = %(version)s ]')
         # what builds this gcc
         r.Run('gcc --version | head -n 1 && g++ --version | head -n 1 && '
               'as --version | head -n 1 && ld --version | head -n 1 && '
+              'conary query --full-versions gcc:runtime binutils:runtime '
+              'glibc:lib && '
               'sha256sum /usr/lib64/libc.so.6 /usr/lib/ld-linux-aarch64.so.1 '
               '/usr/include/linux/version.h && '
-              'gcc -o hello-capsule hello.c && ./hello-capsule && '
-              'g++ -o hello-capsule-cc hello.cc && ./hello-capsule-cc')
+              'gcc -o hello-build hello.c && ./hello-build && '
+              'g++ -o hello-build-cc hello.cc && ./hello-build-cc')
         r.Run('mkdir build && cd build && { ../configure '
               '--prefix=/usr --mandir=%(mandir)s --infodir=%(infodir)s '
               '--build=aarch64-unknown-linux-gnu '

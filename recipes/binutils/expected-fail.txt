@@ -7,9 +7,11 @@
 # data/logs/aarch64/build.log) has none of these failures: it carries patches
 # (binutils-ld-default-z-text.patch, binutils-testsuite-fixes.patch) and
 # compiler flags (redhat-rpm-config's hardened specs) that this build does not.
+# merge4 and "Build pr26094-1" were listed here: they failed in stage 1
+# ('relocation truncated to fit' on a symbol that was not 8-byte aligned) with
+# the objects of the fc45-devel capsule gcc, and pass with those of the stage-1
+# gcc, which has no hardened specs either.  They are no longer accepted.
 FAIL: ld-aarch64/dt-memtag-mode	Fedora's own aarch64 build passes it only because Fedora's binutils-ld-default-z-text.patch adds '-z notext' to the test (ld/testsuite/ld-aarch64/dt-memtag-mode.d). The configuration copied from Fedora, --enable-textrel-check=error, makes ld reject the test's relocation in read-only .text ('warning: relocation against foo in read-only section .text', 'read-only segment has dynamic relocations'); the unpatched upstream test expects no output.
 FAIL: ld-aarch64/dt-memtag-stack	Same cause as dt-memtag-mode: --enable-textrel-check=error without Fedora's -z notext test patch (binutils-ld-default-z-text.patch changes dt-memtag-stack.d).
 FAIL: ld-aarch64/relr-text-pie	Same cause as dt-memtag-mode: --enable-textrel-check=error without Fedora's -z notext test patch (binutils-ld-default-z-text.patch changes relr-text-pie.d).
 FAIL: ld-aarch64/relr-text-shared	Same cause as dt-memtag-mode: --enable-textrel-check=error without Fedora's -z notext test patch (binutils-ld-default-z-text.patch changes relr-text-shared.d).
-FAIL: merge4	Environment: the test links a hand-written .s whose .data has no alignment directive, so the linker may place addr_of_str at an address that is not a multiple of 8, and gcc 16's non-PIC 'ldr x, [..:lo12:sym]' (R_AARCH64_LDST64_ABS_LO12_NC) then fails with 'relocation truncated to fit' ('one possible cause ... larger alignment than declared'). Fedora's aarch64 build log (binutils-2.47-1.fc45, koji task 148374416) shows PASS: merge4: its CFLAGS carry -specs=redhat-hardened-cc1 (position independent code by default) and -mbranch-protection=standard, which the capsule gcc used here does not apply. Not an ld defect.
-FAIL: Build pr26094-1	Same environment cause as merge4: the non-PIC link of pr26094-1c.o ('relocation truncated to fit: R_AARCH64_LDST64_ABS_LO12_NC against symbol __start_FOO') depends on the alignment of the linker-created __start_FOO symbol; Fedora's aarch64 build log shows PASS: Build pr26094-1 with its hardened compiler specs.

@@ -148,6 +148,11 @@ Also:
 
 ### Blocker: every capsule requires the glibc capsule by rpm name
 
+**Superseded (FR-7 and the stage-1 glibc).** Source troves can now carry `rpm:`
+provisions and the stage-1 glibc declares those the capsules ask for, so a
+stage-2 chroot holds no glibc capsule; what follows is the state of
+2026-12-20.
+
 Checked after the experiment (read-only `conary rq --deps`, 2026-12-20):
 
 - Every ELF capsule on fc45 requires `rpm: rtld[GNU_HASH]` (`bash:rpm` and
@@ -209,6 +214,15 @@ That is a scope question for 14.1.
    time. The check in 1 is cheaper.
 
 ### Deny set for the 14.1 check
+
+**As built** (`source_state.py`, `check_toolchain_troves`): any trove whose name,
+without its component, matches the pattern below and whose label starts with
+`localhost@bootstrap:`; and a list with no toolchain trove from 1-stage1 fails.
+One exception, decided for 14.1: the runtime capsule `libxcrypt` from fc45
+(package and `libxcrypt:rpm`), which fc45 capsules need for `libcrypt.so.2` and
+which no Warren package replaces. `libxcrypt-devel`, `gcc-c++` and
+`libstdc++-devel` stay denied. `STAGE=2 build-source.sh` runs it on the dry run
+and on the real job.
 
 Names of the seven packages and what they pull, from the hosted labels (read-only
 `conary rq`, 2026-12-20):
@@ -279,7 +293,9 @@ A source-built trove gets the components Conary policy assigns
 - Stage 1: `buildLabel localhost@warren:1-stage1`, ILP
   `localhost@warren:tools localhost@warren:1-stage1 localhost@bootstrap:fc45
   localhost@bootstrap:fc45-devel`.
-- Stage 2: `buildLabel localhost@warren:1`, ILP
+- Stage 2 (as built: `localhost@warren:tools localhost@warren:1-stage1
+  localhost@bootstrap:fc45 localhost@bootstrap:fc45-devel`; see
+  `build-notes.md`): the recommendation was `buildLabel localhost@warren:1`, ILP
   `localhost@warren:tools localhost@warren:1-stage1 localhost@bootstrap:fc45`,
   adding `localhost@bootstrap:fc45-devel` last only if non-toolchain build
   requirements need it (`make`, `cmake`, `patch`, `tar`, `bzip2`); the 14.1 check

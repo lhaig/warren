@@ -1,5 +1,5 @@
 # The Linux kernel's user-space API headers (kernel-headers), built from the
-# upstream release tarball for the Warren toolchain (stage 1).  Not generated:
+# upstream release tarball for the Warren toolchain (stages 1 and 2).  Not generated:
 # written by hand for Warren, tracked by hand.  The same trove name as the
 # Fedora capsule, so that conary update replaces the capsule by name.
 #
@@ -31,17 +31,28 @@ class KernelHeaders(CPackageRecipe):
     sha256 = '79c66dde66cd96877fcde8f7d36aec946b1f423d2b97b5a7b1751b75c764f3d1'
 
     # Build requirements by package name: the capsules' components are :rpm,
-    # not :runtime, so the defaults of CPackageRecipe do not resolve.  They are
-    # on localhost@bootstrap:fc45 (the runtime capsules), on
-    # localhost@bootstrap:fc45-devel (gcc, make, binutils, glibc-devel) and,
-    # for conary and conary-policy, which the cook in the chroot needs, on
-    # localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  The
+    # compiler, assembler, linker, libc and kernel headers are the stage-1
+    # troves of localhost@warren:1-stage1, named by component: the bare names
+    # binutils and glibc-devel are Fedora capsules, which build-source.sh
+    # STAGE=2 refuses in the chroot.  make and tar are capsules on
+    # localhost@bootstrap:fc45-devel, the other tools on
+    # localhost@bootstrap:fc45, and conary and conary-policy, which the cook in
+    # the chroot needs, on localhost@warren:tools.
     clearBuildReqs()
     buildRequires = [
-        'gcc',
-        'glibc-devel',
+        'gcc:runtime',
+        'gcc:devel',
+        'gcc:devellib',
+        'gcc:lib',
+        'glibc:runtime',
+        'glibc:lib',
+        'glibc:devel',
+        'glibc:devellib',
+        'binutils:runtime',
+        'binutils:lib',
+        'kernel-headers:devel',
         'make',
-        'binutils',
         'conary',
         'conary-policy',
         'python3',
@@ -64,7 +75,16 @@ class KernelHeaders(CPackageRecipe):
                     'linux-%(version)s.tar.xz')
         r.Run("echo '%(sha256)s  linux-%(version)s.tar.xz' | sha256sum -c -")
         r.Run('tar -xJf linux-%(version)s.tar.xz --strip-components=1')
+        # what builds this package: the stage-1 toolchain
+        r.Run('gcc --version | head -n 1 && as --version | head -n 1 && '
+              'ld --version | head -n 1 && '
+              'conary query --full-versions gcc:runtime binutils:runtime '
+              'glibc:lib && sha256sum /usr/lib64/libc.so.6')
         r.Make('ARCH=arm64 headers')
         r.Run('cd usr/include && find . -type f -name "*.h" | '
               'while read f; do install -D -m 0644 "$f" '
               '"%(destdir)s%(includedir)s/$f"; done')
+        # only the files at the top of the tree are documentation: not the
+        # README files below it (a list: conary reads a tuple as one filter
+        # with a file mode)
+        r.AutoDoc(exceptions=['/[^/]+/.*'])

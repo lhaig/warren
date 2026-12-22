@@ -24,9 +24,13 @@ component, a source build has not.  Input is the output of
   source_state.py refuse-capsule-recipe RECIPE     -> exit 1 on a capsule recipe class
   source_state.py buildreq-labels FILE             -> N TAB label of the chroot's troves
   source_state.py installing-blocks FILE           -> the installing N of M: blocks only
-  source_state.py refuse-toolchain-capsules FILE   -> exit 1 when the trove list (of a
+  source_state.py refuse-toolchain-capsules FILE [--allow NAME]
+                                                   -> exit 1 when the trove list (of a
                                                       root or of installing blocks)
-                                                      holds a toolchain capsule
+                                                      holds a toolchain capsule; NAME's
+                                                      fc45 runtime capsule is accepted
+  source_state.py has-binary NAME BINARY-RQ        -> yes|no: a binary of NAME that is
+                                                      not a capsule is listed
   source_state.py compare-files CAPSULE-LS SOURCE-LS -> missing:/extra: lines and
                                                       counts; exit 1 if a capsule
                                                       file is missing
@@ -67,13 +71,17 @@ FC45 = "localhost@bootstrap:fc45"
 FC45_DEVEL = "localhost@bootstrap:fc45-devel"
 STAGE1 = "localhost@warren:1-stage1"
 # stage -> (list file, build label, label of a package declared devel, install
-# label path).  Stage 2 leaves fc45-devel off; task 14.1 decides whether the
-# non-toolchain build requirements need it.
+# label path).  Stage 2 has fc45-devel last (make, patch and tar are only
+# there); what keeps its toolchain capsules out of a stage-2 root is the check
+# of the root (check_toolchain_troves).  Its own labels, :1 and :1-devel, are
+# not searched: a stage-2 package is built from the stage-1 troves only, so no
+# root holds two builds of a library (docs/build-notes.md).
 STAGES = {
     "1": ("toolchain-stage1.txt", STAGE1, None,
           [TOOLS_LABEL, STAGE1, FC45, FC45_DEVEL]),
     "2": ("toolchain-stage2.txt", "localhost@warren:1",
-          "localhost@warren:1-devel", [TOOLS_LABEL, STAGE1, FC45]),
+          "localhost@warren:1-devel",
+          [TOOLS_LABEL, STAGE1, FC45, FC45_DEVEL]),
 }
 
 
@@ -182,17 +190,19 @@ TOOLCHAIN_RE = re.compile(
     r"libmpc|libstdc\+\+|libubsan|libxcrypt|gmp|mpfr|kernel-headers)(-.*)?\Z")
 # name[:component]=[/]label/version, as conary query and the installing blocks
 # print a trove
-LISTED_RE = re.compile(r"^(?P<name>[A-Za-z0-9_.+-]+)(?::[a-z-]+)*="
+LISTED_RE = re.compile(r"^(?P<name>[A-Za-z0-9_.+-]+)(?P<comp>(?::[a-z-]+)*)="
                        r"/?(?P<label>[^/\s=\[]+@[^/\s=\[]+)/")
 
 
-def check_toolchain_troves(text):
+def check_toolchain_troves(text, allow=()):
     """[(name, label)] of the troves listed in TEXT.  ValueError when a
-    toolchain name comes from a localhost@bootstrap: label (a Fedora capsule),
+    toolchain name comes from a localhost@bootstrap: label (a Fedora capsule;
+    of a name in ALLOW the runtime capsule on fc45, package and :rpm, is
+    accepted),
     when no toolchain trove of localhost@warren:1-stage1 is listed or no trove
     at all (a check that sees nothing proves nothing), or when a trove line
     cannot be read.  An Erase line is no installed trove."""
-    troves = []
+    troves, bad = [], set()
     for raw in text.splitlines():
         words = raw.split()
         if not words or "=" not in words[0]:
@@ -200,17 +210,27 @@ def check_toolchain_troves(text):
         m = LISTED_RE.match(raw.strip())
         if not m:
             raise ValueError("cannot parse the trove line %r" % raw)
-        troves.append((m.group("name"), m.group("label")))
+        name, comp, label = m.group("name", "comp", "label")
+        troves.append((name, label))
+        allowed = (name in allow and comp in ("", ":rpm") and label == FC45)
+        if (not allowed and TOOLCHAIN_RE.match(name)
+                and label.startswith("localhost@bootstrap:")):
+            bad.add("%s=%s" % (name, label))
     if not troves:
         raise ValueError("no trove is listed; cannot check for a capsule")
-    toolchain = [t for t in troves if TOOLCHAIN_RE.match(t[0])]
-    bad = sorted({"%s=%s" % t for t in toolchain
-                  if t[1].startswith("localhost@bootstrap:")})
     if bad:
-        raise ValueError("toolchain capsules: %s" % ", ".join(bad))
-    if not any(label == STAGE1 for _, label in toolchain):
+        raise ValueError("toolchain capsules: %s" % ", ".join(sorted(bad)))
+    if not any(label == STAGE1 and TOOLCHAIN_RE.match(name)
+               for name, label in troves):
         raise ValueError("no toolchain trove of %s is listed" % STAGE1)
     return troves
+
+
+def has_binary(text, name):
+    """True when ``rq --troves --all-versions`` output lists a binary NAME
+    that is not a capsule."""
+    return any(n == name and "rpm" not in comps
+               for n, _, comps in parse_troves(text))
 
 
 def ls_files(text):
@@ -424,8 +444,12 @@ def _main(argv):
         for raw, _ in installing_lines(_read(argv[1])):
             print(raw)
         return 0
-    if cmd == "refuse-toolchain-capsules" and len(argv) == 2:
-        troves = check_toolchain_troves(_read(argv[1]))
+    if cmd == "has-binary" and len(argv) == 3:
+        print("yes" if has_binary(_read(argv[2]), argv[1]) else "no")
+        return 0
+    if cmd == "refuse-toolchain-capsules" and (
+            len(argv) == 2 or len(argv) == 4 and argv[2] == "--allow"):
+        troves = check_toolchain_troves(_read(argv[1]), allow=argv[3:])
         print("no toolchain capsule among %d troves" % len(troves))
         return 0
     if cmd == "compare-files" and len(argv) == 3:
