@@ -1,0 +1,4 @@
+# Warren: glibc test failures that are accepted, one "LINE<TAB>reason" per
+# line.  LINE is a whole FAIL, XPASS or UNRESOLVED line of tests.sum of
+# `make -k check`.  check-results.sh compares them in the cook; any other
+# line fails the build.

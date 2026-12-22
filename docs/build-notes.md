@@ -1556,6 +1556,159 @@ extra 260`.
   blocks, and shows the whole log of a failed job (`QUERY_TAIL`). It does
   nothing for a recipe already on the label.
 
+#### bison and glibc (stage 1, task 13.2)
+
+`toolchain-stage1.txt` now ends `... binutils bison glibc`. Result on
+`localhost@warren:1-stage1` (STAGE=1, 2026-12-22), flavor `is: aarch64`, one
+source count each, no `:rpm` component:
+
+| package | source | trove | components | rmake build |
+|---|---|---|---|---|
+| bison | 3.8.2-1 | 3.8.2-1-1 | :runtime :data :devel :devellib :doc :locale :supdoc | dry run 247 s, build 195 s |
+| glibc | 2.44-1 | 2.44-1-1 | :lib :runtime :devel :devellib :data :config :locale :supdoc | dry run 899 s, build 894 s |
+
+A second run of the script skips all eleven packages and commits nothing.
+
+**bison.** No capsule label has bison and glibc's configure needs it (PRD
+FR-10). Upstream `bison-3.8.2.tar.xz`, the version of Fedora 45; SHA512 as in
+Fedora dist-git's `sources`. No patches, no `--disable-static` (`liby.a` is
+static only). `yacc` and its man page are removed as in Fedora;
+`bison:runtime` requires `m4:runtime`. `make check`: 776 tests, 377 passed, 0
+failed, 399 skipped: 229 C++, 28 Java, 22 D, 95 C tests that need perl, 16
+diagnostics tests that need the en_US.UTF-8 locale, 7 that need ruby, 2 that
+need xsltproc.
+
+**glibc: source.** `glibc-2.44.tar.xz` from ftp.gnu.org (sha256
+`37f600f2...49429cc667`). Fedora builds the release branch snapshot
+`glibc-2.44-101-g30ff431b19`, so its SHA512 cannot match, and
+sourceware.org/pub/glibc has no 2.44. The second source is the kernel.org
+mirror (same bytes), with the GPG signature verified and the contents equal to
+the git tag `glibc-2.44`. No patches.
+
+**glibc: deviations from Fedora 45.**
+- The release tarball, not the branch snapshot: the branch fixes are absent.
+- No `--enable-systemtap` (no `sys/sdt.h`), no annobin, no redhat hardened
+  specs or package notes. CFLAGS are `-O2 -g -mbranch-protection=standard
+  -fasynchronous-unwind-tables -fstack-clash-protection
+  -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer`; `--hash-style=both`
+  for the libraries and the loader as Fedora. `--disable-werror` is not needed.
+- `--with-headers=/usr/include`, `--enable-kernel=3.2` (aarch64's own minimum
+  is higher), `--enable-bind-now`, `--enable-stack-protector=strong`,
+  `--enable-fortify-source`, `--enable-memory-tagging`, `--disable-crypt`
+  (libxcrypt), `--disable-build-nscd --disable-nscd --disable-sframe
+  --disable-profile`.
+- Layout as the spec, without a `configparms`: `slibdir=/lib64`,
+  `rtlddir=/lib` and `rootsbindir=/sbin` are the defaults; `make
+  install_root=` runs with `/bin /lib /lib64 /sbin` as links into `/usr`,
+  which are removed afterwards, and `/usr/sbin` is moved to `/usr/bin`. The
+  loader path in programs stays `/lib/ld-linux-aarch64.so.1`; the file is
+  `/usr/lib/ld-linux-aarch64.so.1` (`FixupMultilibPaths` has an exception, or
+  it would move the loader to `/usr/lib64`).
+- Removed: `sln`, `share/zoneinfo` (tzdata), `libc_malloc_debug.so` (the link;
+  the `.so.0` stays), `mtrace` (a perl script, no label has perl).
+- Configuration: `/etc/ld.so.conf` (`include ld.so.conf.d/*.conf`), an empty
+  `/etc/ld.so.conf.d`, `/etc/rpc`, an empty `/etc/gai.conf`; the files are in
+  `:config`, so local edits survive an update. Not shipped: `ld.so.cache` and
+  `aux-cache` (make install's ldconfig writes them; removed),
+  `gconv-modules.cache` (Conary runs no iconvconfig scriptlet; iconv reads
+  `gconv-modules`), `nsswitch.conf` (make install has none and the glibc
+  capsules ship none).
+- One locale, `C.utf8` in `/usr/lib/locale`, compiled after the install with
+  the new `localedef` and loader (make install does not build it). No
+  `locale-archive`, no other locale.
+- No message catalogs (no msgfmt), no info manual (no makeinfo).
+- Programs and shared libraries are not stripped. Conary's `strip` macro is
+  `eu-strip`, which is not in the chroot, and the Strip policy skips it
+  without an error; only `.a` and `.o` files are stripped (`strip_archive`,
+  `strip -g`). `libc.so.6` is 10951312 bytes (capsule 2304936), `libm.so.6`
+  2938264 (803656), `ld-linux-aarch64.so.1` 1273808 (932208). The same holds
+  for the other stage-1 packages. Function is not affected; the fix
+  (`r.macros.strip = 'strip -g'`) needs a new source count per package.
+
+**glibc: components for Fedora's packages.** `glibc` -> `:lib` (loader,
+libraries, gconv modules, crt objects, `libc.so`, C.utf8) and `:config`;
+`glibc-common` -> `:runtime` (programs, `ld.so`), `:data` (`share/i18n`) and
+`:locale` (`locale.alias`); `glibc-devel` -> `:devel` (headers) and
+`:devellib` (static libraries, most `.so` links); `glibc-minimal-langpack` has
+no files. `:devel` requires `:devellib` and `:lib`.
+
+**glibc: build roots.** bison 3.8.2, m4, `kernel-headers:devel`,
+`binutils:lib` and `binutils:runtime` came from 1-stage1; the binutils capsule
+is not in the chroot. `as --version` and `ld --version` give 2.47.20260726
+(the 1-stage1 binutils, `/usr/bin`), configure reports ld and bison 3.8.2 ok.
+The `glibc`, `glibc-devel`, `glibc-common`, `glibc-minimal-langpack` and
+`kernel-headers` capsules are in the chroot too. `/usr/include` held the
+stage-1 copy of the kernel headers (`linux/version.h` is 215 bytes, the
+capsule's 368; its sha256 `d45e7b85...e2806` is logged). `scsi/scsi.h` and the
+other two glibc headers do not overlap with kernel-headers' `scsi/` files.
+
+**glibc: testsuite.** `make -k -j8 check` with `TIMEOUTFACTOR=16` in the cook:
+6024 PASS, 264 UNSUPPORTED, 16 XFAIL, no FAIL, XPASS or UNRESOLVED, so
+`expected-fail.txt` is empty. The same counts in two dry runs, the dry run of
+the real run and the real build. `check-results.sh` also requires 5900 passes,
+the "Summary of results" line and a pass in each main directory. xtests are not
+run. Fedora's aarch64 log (glibc-2.44-3.fc45) has 6948 PASS, 156 UNSUPPORTED,
+16 XFAIL: 816 more tests in total. Compared by the `evaluate-test.sh` names of
+its log, 684 of the difference are in stdio-common, where 677 of Fedora's
+names are the `-mem` and mtrace tests, which are only built with perl; the
+rest is spread over elf, conform, posix, intl, libio, math and others (perl
+mtrace tests, C++ header and math tests, and probably msgfmt for intl). Extra
+UNSUPPORTED here: malloc 85 (Fedora 42), nss 21 (1), elf 25 (14), debug 10
+(0), nptl 15 (8), resolv 6 (0). The cause was not checked test by test;
+container tests that need namespaces and huge page variants are likely.
+
+**glibc: program check.** `version.c` is linked in the cook against the crt
+files, headers, `libc.so.6` and loader of `%(destdir)s` (not the installed
+`libc.so` script, which names `/lib64`, the capsule's copy) and run. It prints
+`glibc 2.44` and its maps show `_ROOT_/usr/lib64/libc.so.6` and
+`_ROOT_/usr/lib/ld-linux-aarch64.so.1`, no `/usr/lib64/libc.so.6`.
+
+**glibc: files** (`compare-files`, the four capsules against the trove):
+`capsule files 611, source files 1502, missing 50, extra 941`. The sonames and
+file names of `libc.so.6`, `ld-linux-aarch64.so.1`, `libm.so.6` and the other
+libraries match.
+- missing: 39 `.build-id` files; `ld.so.cache`, `aux-cache`,
+  `gconv-modules.cache`; the 5 licence files (AutoDoc puts them in
+  `/usr/share/doc/glibc-2.44`, `:supdoc`); three directories the capsules hold
+  empty (`gconv-modules.d`, `i18n/charmaps`, `i18n/locales`), which hold files
+  here.
+- extra: 604 `share/i18n` files and 247 gconv files (Fedora splits them into
+  locale source and `glibc-gconv-extra` packages), 72 `:supdoc` files, and
+  files of other Fedora packages: static libraries, `libnsl`, `nss_db`,
+  `nss_hesiod`, `libmemusage.so`, `libc_malloc_debug.so.0`, `makedb`,
+  `pcprofiledump`, `xtrace`, `/var/db/Makefile`.
+
+**glibc: rpm: provisions** (FR-7). `rq --deps` of the 137 capsules of a
+stage-1 chroot has these `rpm:` requirements on glibc names:
+
+| requirement | required by | provided |
+|---|---|---|
+| `rtld[GNU_HASH]` | 109 capsules | yes, the loader |
+| `glibc` | libstdc++, glibc-common, glibc-devel, langpack | yes, `libc.so.6` |
+| `glibc-devel`, `glibc-devel[aarch-64]` | gcc, libxcrypt-devel | yes, `stdio.h` |
+| `glibc-common` | glibc | yes, `localedef` |
+| `libBrokenLocale/libanl/libmvec/libresolv/libthread_db.so...[64bit]` | glibc-devel | yes, the library |
+| `glibc-langpack` | glibc | no: no langpack in the trove |
+| `glibc-2.44-3.fc45`, `glibc-common-2.44-3.fc45`, `glibc-langpack-2.44-3.fc45` | the glibc capsules | no: a Fedora build's name |
+
+Also provided: `glibc[aarch-64]`, `glibc-common[aarch-64]`, `glibc-headers`,
+`ldconfig` and each versioned library's `rpm: SONAME[64bit](VERSIONS)`; the
+cook compares VERSIONS with `readelf -V`. Not provided: every name with a
+version or release, `config[glibc]`, `bundled[gnulib]`, the `glibc-langpack`
+and `glibc-minimal-langpack` names, `glibc-headers[aarch64]` and
+`libpcprofile.so[64bit]` (nothing outside the glibc capsules requires them).
+
+**For task 13.3 (gcc).** The requirements of gcc, libstdc++ and libxcrypt-devel
+are met by the source trove. The capsules `glibc-devel`, `glibc-common` and
+`glibc-minimal-langpack` require `rpm: glibc-2.44-3.fc45`, and `glibc` requires
+`glibc-common-2.44-3.fc45` and `glibc-langpack-2.44-3.fc45`: a buildRequire of
+the bare name `glibc-devel` (or any capsule that drags one in) still brings all
+of the capsule glibc back. 13.3 has to name `glibc:devel` and friends. Since
+1-stage1 is ahead of fc45 in the install label path, soname requirements now
+resolve to the source glibc, so a chroot can get both; two glibcs share the
+paths of `libc.so.6` and the loader (the last installed wins, silently), and a
+mixed pair can break every program. This was not exercised by this task.
+
 ## The devel label (commit-devel.sh)
 
 `devel/manifest-devel.tsv` is the one pinned list of the capsules on

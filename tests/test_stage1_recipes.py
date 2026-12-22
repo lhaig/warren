@@ -1,5 +1,6 @@
-"""recipes/{m4,gmp,mpfr,libmpc,tcl,expect,dejagnu,binutils}/*.recipe: the
-pinned sources and the builds of the stage-1 toolchain (tasks 12.4 and 13.1).
+"""recipes/{m4,gmp,mpfr,libmpc,tcl,expect,dejagnu,binutils,bison,
+glibc}/*.recipe: the
+pinned sources and the builds of the stage-1 toolchain (tasks 12.4, 13.1, 13.2).
 One table, one test per rule; PROFILE says where a package differs."""
 import hashlib
 import os
@@ -107,6 +108,21 @@ PINNED = {
                  "https://ftp.gnu.org/gnu/binutils/binutils-%(version)s.tar.xz",
                  ["dejagnu:runtime", "dejagnu:data", "expect:runtime",
                   "expect:lib", "tcl:runtime", "tcl:lib", "tcl:data"] + ZLIB),
+    # glibc's configure needs bison (FR-10: no capsule has it, so it is built
+    # from source first); bison runs m4 by path
+    "bison": ("3.8.2",
+              "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2",
+              "https://ftp.gnu.org/gnu/bison/bison-%(version)s.tar.xz",
+              ["m4:runtime"]),
+    # the fc45 glibc capsule's version; Fedora builds a release-branch
+    # snapshot, so its SHA-512 is not this tarball's (docs/build-notes.md).
+    # binutils and kernel-headers are the stage-1 components, never the bare
+    # names of the capsules
+    "glibc": ("2.44",
+              "37f600f2bef3c5e8300147059568b2a2e40a7ad6ccc65ce942556d49429cc667",
+              "https://ftp.gnu.org/gnu/glibc/glibc-%(version)s.tar.xz",
+              ["bison:runtime", "bison:data", "m4:runtime",
+               "kernel-headers:devel", "binutils:runtime", "binutils:lib"]),
 }
 NAMES = list(PINNED)
 NEW = ["tcl", "expect", "dejagnu", "binutils"]
@@ -142,6 +158,16 @@ PROFILE = {
     "binutils": {
         "local": ["check-results.sh", "expected-fail.txt", "hello.c", "hello.s"],
         "check": "check-gas check-ld check-binutils", "static": True},
+    # bison has no --disable-static: liby.a is a static-only library, which
+    # Fedora ships too (bison-devel)
+    "bison": {"check": "make check", "static": True},
+    # glibc's static libraries are those of -devel.  It is built with the
+    # binutils of stage 1, so there is no bare 'binutils' capsule; make
+    # install takes install_root, not DESTDIR
+    "glibc": {
+        "local": ["check-results.sh", "expected-fail.txt", "version.c"],
+        "check": "make -k", "static": True, "max_expected": 60,
+        "not_required": {"binutils"}},
 }
 
 
@@ -257,6 +283,7 @@ def test_build_requirements(name):
     need = {"gcc", "make", "glibc-devel", "binutils", "conary", "conary-policy",
             "bash", "coreutils", "filesystem", "findutils", "gawk", "grep",
             "sed", "tar", "xz", "gzip", "diffutils"}
+    need -= prof(name, "not_required", set())
     assert need <= set(reqs), sorted(need - set(reqs))
     # the libraries of the same stage come from the source troves of
     # localhost@warren:1-stage1 (components), never from a capsule name: a
@@ -275,6 +302,8 @@ def test_listed_in_build_order_after_kernel_headers():
     # then the testsuite binutils runs under, in the order each needs the one
     # before, and binutils
     assert listed[5:9] == ["tcl", "expect", "dejagnu", "binutils"]
+    # glibc's configure needs bison, which is built from source before it
+    assert listed[9:11] == ["bison", "glibc"]
 
 
 def test_gmp_provides_the_rpm_name_capsules_require():
@@ -287,7 +316,7 @@ def test_gmp_provides_the_rpm_name_capsules_require():
 # ---- tcl, expect, dejagnu, binutils (task 13.1) ----
 
 PATCHED = [n for n in NEW if prof(n, "fedora")]
-LOCAL = [n for n in NEW if prof(n, "local")]
+LOCAL = [n for n in NAMES if prof(n, "local")]
 EXPECTED_FAIL = [n for n in LOCAL if "expected-fail.txt" in prof(n, "local")]
 
 
@@ -371,8 +400,10 @@ def test_every_accepted_failure_has_a_reason(name):
         names.append(test)
         if name == "binutils":
             assert re.match(r"(FAIL|XPASS|UNRESOLVED|ERROR): \S", test), test
+        if name == "glibc":
+            assert re.match(r"(FAIL|XPASS|UNRESOLVED): \S+/\S+$", test), test
     assert len(names) == len(set(names))
-    assert len(names) <= 30
+    assert len(names) <= prof(name, "max_expected", 30)
 
 
 @pytest.mark.parametrize("name", EXPECTED_FAIL)
@@ -566,3 +597,212 @@ def test_binutils_provides_the_rpm_name_the_gcc_capsule_requires():
     # pulled into every later chroot next to this trove
     _, _, calls = recorded("binutils")
     assert ("Provides", ("rpm: binutils", "%(bindir)s/ld.bfd"), {}) in calls
+
+
+# ---- bison (task 13.2, part A) ----
+
+def test_bison_requires_m4_at_run_time_and_drops_yacc_like_fedora():
+    # bison runs m4 by path: a chroot with bison must hold m4
+    _, _, calls = recorded("bison")
+    assert ("Requires", ("m4:runtime", "%(bindir)s/bison"), {}) in calls
+    removed = [a for n, a, _ in calls if n == "Remove"]
+    assert removed and "%(bindir)s/yacc" in removed[0]
+    assert "%(mandir)s/man1/yacc*" in removed[0]
+
+
+def test_bison_check_failure_prints_the_failed_test_logs_and_fails_the_cook():
+    # the autotest directories of failed tests are kept: their logs are
+    # printed, and the step still ends in `false`, so the cook fails
+    step = [t for _, t in runs("bison") if t.startswith("make check")]
+    assert len(step) == 1
+    assert "tests/testsuite.dir/*/testsuite.log" in step[0]
+    assert step[0].rstrip().endswith("false; }")
+
+
+# ---- glibc (task 13.2, part B) ----
+
+LOADER = "/usr/lib/ld-linux-aarch64.so.1"
+
+
+def calls_of(name, action):
+    return [(a, k) for n, a, k in recorded(name)[2] if n == action]
+
+
+def only_run(mark):
+    """The one r.Run of glibc's setup() that holds MARK."""
+    found = [t for _, t in runs("glibc") if mark in t]
+    assert len(found) == 1, mark
+    return found[0]
+
+
+def test_glibc_configures_and_builds_out_of_tree():
+    assert not calls_of("glibc", "Configure")
+    conf = only_run("../configure")
+    assert conf.startswith("mkdir build && cd build && ")
+    # a failed configure shows why
+    assert "cat config.log; false" in conf
+    make = calls_of("glibc", "Make")
+    assert len(make) == 1
+    assert make[0][1]["dir"] == "build" and "-j" in make[0][0][0]
+
+
+def test_glibc_configure_follows_fedora():
+    conf = only_run("../configure")
+    for flag in ("--prefix=/usr ", "--with-headers=%(includedir)s ",
+                 "--enable-kernel=3.2", "--enable-bind-now",
+                 "--enable-stack-protector=strong", "--enable-fortify-source",
+                 "--enable-memory-tagging", "--disable-crypt",
+                 "--disable-build-nscd", "--disable-nscd", "--disable-sframe",
+                 "--disable-profile", "-mbranch-protection=standard"):
+        assert flag in conf + " ", flag
+    assert "--enable-systemtap" not in conf
+    assert "_FORTIFY_SOURCE" not in conf
+
+
+def test_glibc_keeps_the_default_library_and_loader_paths():
+    # as Fedora: slibdir=/lib64, rtlddir=/lib and rootsbindir stay at their
+    # defaults (the loader path programs name, and the tests' /sbin/ldconfig);
+    # --libdir would also move the compiled locales to /usr/lib64/locale
+    text = code_of(load("glibc"))
+    for word in ("slibdir", "rtlddir", "rootsbindir", "sbindir=", "--libdir",
+                 "configparms"):
+        assert word not in text, word
+
+
+def test_glibc_installs_through_the_usrmove_links_and_removes_them():
+    _, macros, calls = recorded("glibc")
+    install = [i for i, (n, _, _) in enumerate(calls) if n == "MakeInstall"]
+    assert len(install) == 1
+    assert calls[install[0]][2] == {"rootVar": "install_root", "dir": "build"}
+    steps = runs("glibc")
+    link = [i for i, t in steps if "ln -s usr/$d $D/$d" in t]
+    clean = [(i, t) for i, t in steps if 'rm "$D/$d"' in t]
+    assert len(link) == 1 and len(clean) == 1
+    assert link[0] < install[0] < clean[0][0]
+    for t in (only_run("ln -s usr/$d $D/$d"), clean[0][1]):
+        assert "for d in bin lib lib64 sbin; do" in t
+    t = clean[0][1]
+    move = t.index("mv $D/usr/sbin/* $D/usr/bin/")
+    assert move < t.index("rmdir $D/usr/sbin") < t.index('rm "$D/$d"')
+
+
+def test_glibc_ships_fedoras_configuration_and_no_cache():
+    t = only_run("ld.so.conf")
+    assert "rm -f $D/usr/sbin/sln" in t
+    assert "rm -rf $D/usr/share/zoneinfo" in t
+    assert "echo 'include ld.so.conf.d/*.conf' > $D/etc/ld.so.conf" in t
+    assert "mkdir -p $D/etc/ld.so.conf.d" in t
+    assert ": > $D/etc/gai.conf" in t
+    # make install's ldconfig writes both into the destdir
+    assert "rm -f $D/etc/ld.so.cache $D/var/cache/ldconfig/aux-cache" in t
+    # the empty directory is part of the trove
+    assert (("ExcludeDirectories", (), {"exceptions":
+             "%(sysconfdir)s/ld.so.conf.d"})
+            in recorded("glibc")[2])
+
+
+def test_glibc_keeps_the_loader_in_usr_lib():
+    # without the exception FixupMultilibPaths moves it to /usr/lib64, and no
+    # dynamic program starts
+    got = calls_of("glibc", "FixupMultilibPaths")
+    assert got == [((), {"exceptions": LOADER.replace(".", "[.]")})]
+
+
+def test_glibc_drops_mtrace_and_keeps_ld_so_with_the_programs():
+    assert calls_of("glibc", "Remove") == [(("%(bindir)s/mtrace",), {})]
+    assert calls_of("glibc", "ComponentSpec") == [
+        (("runtime", "%(bindir)s/ld[.]so"), {})]
+
+
+def test_glibc_takes_no_documentation_from_the_build_tree():
+    assert calls_of("glibc", "AutoDoc") == [((), {"exceptions": "/build/.*"})]
+
+
+def test_glibc_allows_the_getconf_hard_links():
+    assert calls_of("glibc", "LinkCount") == [
+        ((), {"exceptions": ("%(bindir)s/", "%(libexecdir)s/getconf/")})]
+
+
+def test_glibc_builds_only_the_c_utf8_locale_with_the_new_localedef():
+    t = only_run("localedef --no-archive")
+    assert "$D/usr/lib/ld-linux-aarch64.so.1 --library-path $D/usr/lib64 " in t
+    assert "--prefix $D -i C -f UTF-8 C.utf8" in t
+    assert "I18NPATH=$D/usr/share/i18n" in t
+    assert t.count(" -i ") == 1
+
+
+def test_glibc_program_check_runs_against_the_new_libc_and_asserts_2_44():
+    _, _, calls = recorded("glibc")
+    install = [i for i, (n, _, _) in enumerate(calls) if n == "MakeInstall"][0]
+    i, t = [(i, t) for i, t in runs("glibc") if "version.c" in t
+            and "sha256sum" not in t][0]
+    assert i > install
+    assert "D=%(destdir)s" in t
+    # explicit crt files and libc of the destdir: the installed libc.so is a
+    # linker script naming /lib64/libc.so.6, the capsule's
+    for part in ("-nostdlib", "$L/crt1.o", "$L/crti.o", "$L/crtn.o",
+                 "$L/libc.so.6", "$L/libc_nonshared.a",
+                 "-isystem $D/usr/include", "-Wl,--dynamic-linker=$LD",
+                 "-Wl,-rpath,$L"):
+        assert part in t, part
+    assert " -lc" not in t
+    assert 'grep -qx "glibc 2.44" version.out' in t
+    # the capsule is 2.44 too: the maps are the proof
+    assert 'grep -q " $L/libc.so.6$" version.out' in t
+    assert 'grep -q " $LD$" version.out' in t
+    assert '! grep -Eq " /(usr/)?lib(64)?/(libc[.]so|ld-linux)" version.out' in t
+    assert t.rstrip().count("&&") >= 6 and "|| true" not in t
+
+
+def test_glibc_logs_the_as_ld_and_headers_it_is_built_with():
+    t = only_run("-print-prog-name=as")
+    for part in ("as --version", "ld --version", "-print-prog-name=ld",
+                 "sha256sum /usr/include/linux/version.h", "bison --version"):
+        assert part in t
+    conf = only_run("../configure")
+    assert [i for i, x in runs("glibc") if x == t][0] < \
+        [i for i, x in runs("glibc") if x == conf][0]
+
+
+def test_glibc_tests_with_fedoras_timeout_and_requires_the_directories():
+    t = only_run("make -k")
+    assert "TIMEOUTFACTOR=16" in t and "< /dev/null > ../check.log 2>&1;" in t
+    assert re.search(r"sh \.\./check-results\.sh \.\./expected-fail\.txt "
+                     r"\. \.\./check\.log [1-9]\d{3} ", t)
+    for d in ("conform", "elf", "libio", "math", "malloc", "nptl", "posix", "stdio-common",
+              "stdlib", "string", "localedata", "iconvdata"):
+        assert " %s " % d in t + " ", d
+
+
+def test_glibc_provides_the_rpm_names_of_files_it_ships():
+    provides = {a[0]: a[1] for a, _ in calls_of("glibc", "Provides")}
+    assert provides["rpm: rtld[GNU_HASH]"] == LOADER
+    assert provides["rpm: glibc"] == "%(libdir)s/libc.so.6"
+    assert provides["rpm: glibc[aarch-64]"] == "%(libdir)s/libc.so.6"
+    assert provides["rpm: glibc-devel"] == "%(includedir)s/stdio.h"
+    assert provides["rpm: glibc-devel[aarch-64]"] == "%(includedir)s/stdio.h"
+    assert provides["rpm: ldconfig"] == "%(bindir)s/ldconfig"
+    assert provides["rpm: glibc-common"] == "%(bindir)s/localedef"
+    for dep, path in provides.items():
+        # no Fedora release name, no version of any kind after a package name
+        assert "fc45" not in dep and not re.search(r"(?<!aarch)-\d", dep), dep
+        if ".so" in dep:
+            soname = dep[len("rpm: "):dep.index("[64bit]")]
+            assert path.endswith("/" + soname), dep
+
+
+def test_glibc_soname_provides_are_checked_against_the_built_libraries():
+    cls, _, calls = recorded("glibc")
+    provides = [a[0] for n, a, _ in calls if n == "Provides"]
+    for soname, versions in cls.soname_versions.items():
+        assert "rpm: %s[64bit](%s)" % (soname, versions) in provides
+        assert versions == " ".join(versions.split())
+    assert set(cls.soname_versions) >= {
+        "libc.so.6", "ld-linux-aarch64.so.1", "libm.so.6", "libanl.so.1",
+        "libmvec.so.1", "libresolv.so.2", "libthread_db.so.1",
+        "libBrokenLocale.so.1"}
+    # what readelf says of each installed library must be what is provided
+    t = only_run("readelf -V")
+    assert "D=%(destdir)s" in t and "|| exit 1" in t
+    for soname, versions in cls.soname_versions.items():
+        assert "%s:%s\\n" % (soname, versions) in t.replace("\n", "\\n")

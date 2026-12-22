@@ -1,0 +1,254 @@
+# The GNU C Library, built from the upstream release tarball for the Warren
+# toolchain (stage 1).  Not generated: written by hand for Warren, tracked by
+# hand.  The same trove name as the Fedora capsule, so that conary update
+# replaces the capsule by name.
+#
+# Source: glibc-2.44.tar.xz from ftp.gnu.org (gnu/glibc), the version of the
+# fc45 glibc capsule.  The SHA-256 below was computed from the download.
+# Fedora builds a snapshot of the release branch (glibc-2.44-101-g30ff431b19),
+# so the SHA-512 in Fedora dist-git's "sources" is of another file.  The
+# second source is the kernel.org mirror (mirrors.kernel.org/gnu/glibc), which
+# has the same bytes; the tarball's GPG signature verified, and its contents
+# are those of the git tag glibc-2.44.  (sourceware.org/pub/glibc has no
+# 2.44.)  Conary's source actions have no SHA-256 keyword, so the recipe
+# checks every pinned hash itself, before the tarball is extracted; a
+# mismatch fails the cook.  No patches.
+#
+# Configured out of tree like Fedora 45's glibc (2.44-3.fc45), a reference for
+# flags and layout only, for aarch64 with explicit --build and --host.  Not as
+# Fedora (docs/build-notes.md says why): no --enable-systemtap (no
+# sys/sdt.h), no annobin, no redhat hardened specs.  slibdir, rtlddir and
+# rootsbindir keep their defaults (/lib64, /lib, /sbin of the /usr prefix), so
+# the loader is /lib/ld-linux-aarch64.so.1 and it searches /lib64 and
+# /usr/lib64, as Fedora's.  --libdir is not passed: compiled locales would
+# then be looked up in /usr/lib64/locale instead of /usr/lib/locale.
+# The headers are those of /usr/include (--with-headers), which the stage-1
+# kernel-headers:devel and the capsule kernel-headers both install into; the
+# cook logs the hash of linux/version.h to show which copy is there.
+#
+# make -k check runs in the cook before the install, with Fedora's
+# TIMEOUTFACTOR.  The first full run had 6024 passes, 264 unsupported, 16
+# expected failures (XFAIL) and no failure; the cook requires 5900 passes and
+# some in each test directory.  check-results.sh prints the counts and compares every FAIL,
+# XPASS, UNRESOLVED and ERROR line with expected-fail.txt, which lists each
+# accepted failure with its reason.
+#
+# Install like the spec: /bin, /lib, /lib64 and /sbin are symlinks into /usr
+# while make install runs, so nothing lands where the filesystem package has
+# symlinks; /usr/sbin moves to /usr/bin (on Fedora 45 /usr/sbin is a symlink
+# to bin); sln, zoneinfo (tzdata's), libc_malloc_debug.so and mtrace (a perl
+# script; no label has perl) are removed.
+# Shipped configuration: ld.so.conf (the include line), an empty
+# ld.so.conf.d, rpc, an empty gai.conf.  Not shipped: ld.so.cache and
+# ldconfig's aux-cache (make install's ldconfig writes them; removed), gconv-modules.cache (without
+# it iconv reads gconv-modules), nsswitch.conf (make install has none).
+# The only locale is C.utf8, compiled with the new localedef as Fedora's
+# glibc-common ships it.
+#
+# After the install, in the cook: version.c is compiled and linked against the
+# crt files, headers and libc of %(destdir)s, run with the loader of
+# %(destdir)s, and must print 2.44 with those two files mapped.  The rpm:
+# names below are provided only for files of this trove, and the symbol
+# versions of each library are compared with what readelf says of it.
+#
+# Fedora dist-git branch f45 of rpms/glibc was the reference.
+
+
+class Glibc(CPackageRecipe):
+    name = 'glibc'
+    version = '2.44'
+    sha256 = '37f600f2bef3c5e8300147059568b2a2e40a7ad6ccc65ce942556d49429cc667'
+
+    # the files of this recipe's directory: committed with the recipe, pinned
+    # here so that a change of one is a change of the recipe
+    local_sha256 = {
+        'check-results.sh':
+            '4ff087deb78f1cf4b3e6890d6f18ad16bcca696d006e9aed11d119a9e2fdd6e1',
+        'expected-fail.txt':
+            '4981de2ca0cef654d7bebf44ebbdd78a1c817c4e8aa926fea14fe8425823afd1',
+        'version.c':
+            '30cdf9ddab67ea24b06f315cd3ad2193a299aaec162b7ec664f68297655e37a3',
+    }
+
+    # the symbol versions of the libraries, for the rpm: soname provisions
+    # capsules require; compared in the cook with readelf's
+    soname_versions = {
+        'ld-linux-aarch64.so.1': 'GLIBC_2.17 GLIBC_2.34 GLIBC_2.35 GLIBC_PRIVATE',
+        'libBrokenLocale.so.1': 'GLIBC_2.17',
+        'libanl.so.1': 'GLIBC_2.17',
+        'libc.so.6': 'GLIBC_2.17 GLIBC_2.18 GLIBC_2.22 GLIBC_2.23 GLIBC_2.24 '
+            'GLIBC_2.25 GLIBC_2.26 GLIBC_2.27 GLIBC_2.28 GLIBC_2.29 '
+            'GLIBC_2.30 GLIBC_2.31 GLIBC_2.32 GLIBC_2.33 GLIBC_2.34 '
+            'GLIBC_2.35 GLIBC_2.36 GLIBC_2.38 GLIBC_2.39 GLIBC_2.41 '
+            'GLIBC_2.42 GLIBC_2.43 GLIBC_2.44 GLIBC_ABI_DT_RELR GLIBC_PRIVATE',
+        'libdl.so.2': 'GLIBC_2.17',
+        'libm.so.6': 'GLIBC_2.17 GLIBC_2.18 GLIBC_2.23 GLIBC_2.24 GLIBC_2.25 '
+            'GLIBC_2.27 GLIBC_2.28 GLIBC_2.29 GLIBC_2.31 GLIBC_2.32 '
+            'GLIBC_2.35 GLIBC_2.38 GLIBC_2.39 GLIBC_2.40 GLIBC_2.41 '
+            'GLIBC_2.42 GLIBC_2.43 GLIBC_2.44',
+        'libmvec.so.1': 'GLIBC_2.38 GLIBC_2.39 GLIBC_2.40 GLIBC_2.41 '
+            'GLIBC_2.42 GLIBC_2.43 GLIBC_2.44',
+        'libnss_compat.so.2': 'GLIBC_PRIVATE',
+        'libnss_dns.so.2': 'GLIBC_PRIVATE',
+        'libnss_files.so.2': 'GLIBC_PRIVATE',
+        'libpthread.so.0': 'GLIBC_2.17 GLIBC_2.18 GLIBC_2.28 GLIBC_2.30 '
+            'GLIBC_2.31',
+        'libresolv.so.2': 'GLIBC_2.17 GLIBC_PRIVATE',
+        'librt.so.1': 'GLIBC_2.17',
+        'libthread_db.so.1': 'GLIBC_2.17',
+        'libutil.so.1': 'GLIBC_2.17',
+    }
+
+    # Build requirements by package name: the capsules' components are :rpm,
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  They are
+    # on localhost@bootstrap:fc45 (the runtime capsules), on
+    # localhost@bootstrap:fc45-devel (gcc, make, glibc-devel) and, for conary
+    # and conary-policy, which the cook in the chroot needs, on
+    # localhost@warren:tools (commit-tools.sh; see docs/build-notes.md).
+    # bison, m4, kernel-headers and binutils are the source builds on
+    # localhost@warren:1-stage1, named by component: the bare names are the
+    # capsules.
+    clearBuildReqs()
+    buildRequires = [
+        'bison:runtime',
+        'bison:data',
+        'm4:runtime',
+        'kernel-headers:devel',
+        'binutils:runtime',
+        'binutils:lib',
+        'gcc',
+        'glibc-devel',
+        'make',
+        'conary',
+        'conary-policy',
+        'python3',
+        'bash',
+        'coreutils',
+        'filesystem',
+        'findutils',
+        'gawk',
+        'grep',
+        'sed',
+        'tar',
+        'xz',
+        'gzip',
+        'diffutils',
+    ]
+
+    def setup(r):
+        r.macros.sha256 = r.sha256
+        r.macros.sums = ''.join('%s  %s\\n' % (h, f) for f, h in
+                                sorted(r.local_sha256.items()))
+        r.macros.sonames = ''.join('%s:%s\\n' % (s, v) for s, v in
+                                   sorted(r.soname_versions.items()))
+        r.macros.tarball = 'glibc-%s.tar.xz' % r.version
+        # the tarball is not extracted by addSource
+        r.addSource('https://ftp.gnu.org/gnu/glibc/%(tarball)s')
+        for f in sorted(r.local_sha256):
+            r.addSource(f)
+        r.Run("printf '%(sha256)s  %(tarball)s\\n%(sums)s' | sha256sum -c -")
+        r.Run('tar -xJf %(tarball)s --strip-components=1')
+        # what builds this glibc
+        r.Run('as --version | head -n 1 && ld --version | head -n 1 && '
+              'bison --version | head -n 1 && '
+              'echo "as: $(gcc -print-prog-name=as)" && '
+              'echo "ld: $(gcc -print-prog-name=ld)" && '
+              'ls -l /usr/include/linux/version.h && '
+              'sha256sum /usr/include/linux/version.h')
+        r.Run('mkdir build && cd build && { ../configure '
+              '--prefix=/usr '
+              '--build=aarch64-unknown-linux-gnu '
+              '--host=aarch64-unknown-linux-gnu '
+              '--with-headers=%(includedir)s --enable-kernel=3.2 '
+              '--enable-bind-now --enable-stack-protector=strong '
+              '--enable-fortify-source --enable-memory-tagging '
+              '--disable-crypt --disable-build-nscd --disable-nscd '
+              '--disable-sframe --disable-profile '
+              "CFLAGS='-O2 -g -mbranch-protection=standard "
+              '-fasynchronous-unwind-tables -fstack-clash-protection '
+              "-fno-omit-frame-pointer -mno-omit-leaf-frame-pointer' "
+              '|| { cat config.log; false; }; }')
+        r.Make('-j8', dir='build',
+               preMake='env LDFLAGS.so=-Wl,--hash-style=both '
+                       'LDFLAGS-rtld=-Wl,--hash-style=both')
+        # the testsuite, before the install
+        r.Run('cd build && { TIMEOUTFACTOR=16 make -k -j8 check '
+              '< /dev/null > ../check.log 2>&1; '
+              'tail -n 40 ../check.log; '
+              'sh ../check-results.sh ../expected-fail.txt . ../check.log 5900 '
+              'argp assert catgets conform csu ctype debug dirent dlfcn elf iconv iconvdata inet io '
+              'libio locale localedata malloc math misc nptl nss posix resolv '
+              'rt setjmp signal socket stdio-common stdlib string sysvipc time '
+              'wcsmbs; }')
+        # the links of the merged /usr, for the time of make install
+        r.Run('D=%(destdir)s && for d in bin lib lib64 sbin; do '
+              'mkdir -p $D/usr/$d && ln -s usr/$d $D/$d || exit 1; done')
+        r.MakeInstall(rootVar='install_root', dir='build')
+        r.Run('D=%(destdir)s && rm -f $D/usr/sbin/sln '
+              '$D/usr/lib64/libc_malloc_debug.so && '
+              'mv $D/usr/sbin/* $D/usr/bin/ && rmdir $D/usr/sbin && '
+              'for d in bin lib lib64 sbin; do rm "$D/$d" || exit 1; done && '
+              'rm -rf $D/usr/share/zoneinfo && '
+              # make install runs ldconfig -r on the destdir
+              'rm -f $D/etc/ld.so.cache $D/var/cache/ldconfig/aux-cache && '
+              "echo 'include ld.so.conf.d/*.conf' > $D/etc/ld.so.conf && "
+              'mkdir -p $D/etc/ld.so.conf.d && : > $D/etc/gai.conf')
+        # mtrace is a perl script and no label has perl
+        r.Remove('%(bindir)s/mtrace')
+        # the ld.so command belongs to the programs, not to -devel
+        r.ComponentSpec('runtime', '%(bindir)s/ld[.]so')
+        # C.UTF-8, with the new localedef run by the new loader
+        r.Run('D=%(destdir)s && mkdir -p $D/usr/lib/locale && '
+              'I18NPATH=$D/usr/share/i18n '
+              '$D/usr/lib/ld-linux-aarch64.so.1 --library-path $D/usr/lib64 '
+              '$D/usr/bin/localedef --no-archive --prefix $D -i C -f UTF-8 '
+              'C.utf8 && ls $D/usr/lib/locale/C.utf8/LC_CTYPE')
+        # A program against the new glibc.  The crt files and libc.so.6 are
+        # named: the installed libc.so is a linker script with /lib64 paths,
+        # which would link the capsule's
+        r.Run('D=%(destdir)s && L=$D/usr/lib64 && '
+              'LD=$D/usr/lib/ld-linux-aarch64.so.1 && '
+              'gcc -nostdinc -isystem $D/usr/include '
+              '-isystem $(gcc -print-file-name=include) -no-pie '
+              '-nostdlib -o version $L/crt1.o $L/crti.o '
+              '$(gcc -print-file-name=crtbegin.o) version.c '
+              '$L/libc.so.6 $L/libc_nonshared.a $(gcc -print-libgcc-file-name) '
+              '$LD $(gcc -print-file-name=crtend.o) $L/crtn.o '
+              '-Wl,--dynamic-linker=$LD -Wl,-rpath,$L && '
+              './version > version.out && cat version.out && '
+              'grep -qx "glibc 2.44" version.out && '
+              'grep -q " $L/libc.so.6$" version.out && '
+              'grep -q " $LD$" version.out && '
+              '! grep -Eq " /(usr/)?lib(64)?/(libc[.]so|ld-linux)" version.out')
+        # the symbol versions of the rpm: provisions are those of the files
+        r.Run('D=%(destdir)s && printf \'%(sonames)s\' | '
+              'while IFS=: read -r so want; do '
+              'f=$D/usr/lib64/$so; [ -e $f ] || f=$D/usr/lib/$so; '
+              'have=$(readelf -V $f | '
+              "sed -n 's/.*Name: \\(GLIBC[A-Za-z0-9_.]*\\)$/\\1/p' | "
+              "sort -u | tr '\\n' ' '); "
+              "want=$(printf '%%s\\n' $want | sort -u | tr '\\n' ' '); "
+              'echo "$so: $have"; [ "$have" = "$want" ] || '
+              '{ echo "rpm: provision of $so says: $want"; exit 1; }; '
+              'done || exit 1')
+        # the loader stays in /usr/lib: it is the path programs name
+        r.FixupMultilibPaths(exceptions='/usr/lib/ld-linux-aarch64[.]so[.]1')
+        # getconf's programs are hard links of /usr/bin/getconf
+        r.LinkCount(exceptions=('%(bindir)s/', '%(libexecdir)s/getconf/'))
+        # the README files of the build and test tree are not documentation
+        r.AutoDoc(exceptions='/build/.*')
+        r.ExcludeDirectories(exceptions='%(sysconfdir)s/ld.so.conf.d')
+        # the names capsules require of glibc, on a file of this trove each
+        r.Provides('rpm: rtld[GNU_HASH]', '/usr/lib/ld-linux-aarch64.so.1')
+        r.Provides('rpm: glibc', '%(libdir)s/libc.so.6')
+        r.Provides('rpm: glibc[aarch-64]', '%(libdir)s/libc.so.6')
+        r.Provides('rpm: glibc-common', '%(bindir)s/localedef')
+        r.Provides('rpm: glibc-common[aarch-64]', '%(bindir)s/localedef')
+        r.Provides('rpm: ldconfig', '%(bindir)s/ldconfig')
+        r.Provides('rpm: glibc-devel', '%(includedir)s/stdio.h')
+        r.Provides('rpm: glibc-devel[aarch-64]', '%(includedir)s/stdio.h')
+        r.Provides('rpm: glibc-headers', '%(includedir)s/stdio.h')
+        for so in sorted(r.soname_versions):
+            d = '/usr/lib' if so.startswith('ld-') else '%(libdir)s'
+            r.Provides('rpm: %s[64bit](%s)' % (so, r.soname_versions[so]),
+                       '%s/%s' % (d, so))
