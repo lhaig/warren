@@ -56,6 +56,8 @@
 #
 # DRY_RUN_ONLY=NAME builds the recipe of that one package in the dry run only
 # (nothing is committed, no other package is looked at) and logs the chroot.
+# With KEEP_DRY_CHANGESET=FILE the dry run's changeset is also copied to FILE,
+# for check-stage1-chroot.sh to install before anything is committed.
 #
 # Environment: STAGE, REPO_MODE, REPO_URL, DISTRO (/distro), RMAKE_SRC (/rmake),
 # SRC (/src), POLICY (/policy), RMAKE_BUILD_TIMEOUT (seconds, default 1800),
@@ -271,6 +273,10 @@ for name in "${names[@]}"; do
             rmake query "$djob" --info --troves --logs > "$SCRATCH/dry.info" 2>&1 || die "rmake query of job $djob failed"
             rmake changeset "$djob" "$SCRATCH/dry.ccs" > /dev/null || die "rmake changeset of job $djob failed"
             chmod 0644 "$SCRATCH/dry.ccs"
+            if [ -n "${KEEP_DRY_CHANGESET:-}" ]; then
+                cp "$SCRATCH/dry.ccs" "$KEEP_DRY_CHANGESET"
+                log "$name: dry run changeset kept in $KEEP_DRY_CHANGESET"
+            fi
             csrc showcs "$SCRATCH/dry.ccs" --troves | sed 's/^/source: dry run job troves: /'
             sed 's/^/source: dry run log: /' "$SCRATCH/dry.info"
             python3 "$HERE/source_state.py" buildreq-labels "$SCRATCH/dry.info" | while IFS=$'\t' read -r n l; do

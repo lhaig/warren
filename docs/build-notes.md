@@ -1698,16 +1698,200 @@ version or release, `config[glibc]`, `bundled[gnulib]`, the `glibc-langpack`
 and `glibc-minimal-langpack` names, `glibc-headers[aarch64]` and
 `libpcprofile.so[64bit]` (nothing outside the glibc capsules requires them).
 
-**For task 13.3 (gcc).** The requirements of gcc, libstdc++ and libxcrypt-devel
+**Note for gcc (13.3 and later).** The requirements of gcc, libstdc++ and libxcrypt-devel
 are met by the source trove. The capsules `glibc-devel`, `glibc-common` and
 `glibc-minimal-langpack` require `rpm: glibc-2.44-3.fc45`, and `glibc` requires
 `glibc-common-2.44-3.fc45` and `glibc-langpack-2.44-3.fc45`: a buildRequire of
 the bare name `glibc-devel` (or any capsule that drags one in) still brings all
-of the capsule glibc back. 13.3 has to name `glibc:devel` and friends. Since
+of the capsule glibc back. The gcc recipe names
+`glibc:devel` and friends. Since
 1-stage1 is ahead of fc45 in the install label path, soname requirements now
 resolve to the source glibc, so a chroot can get both; two glibcs share the
 paths of `libc.so.6` and the loader (the last installed wins, silently), and a
-mixed pair can break every program. This was not exercised by this task.
+mixed pair can break every program.
+
+#### gcc (stage 1, task 13.3)
+
+`toolchain-stage1.txt` now ends `... bison glibc gcc`. Result on
+`localhost@warren:1-stage1` (STAGE=1, 2026-12-22), flavor `is: aarch64`, one
+source count, no `:rpm` component:
+
+| package | source | trove | components | rmake build |
+|---|---|---|---|---|
+| gcc | 16.2.0-1 | 16.2.0-1-1 | :lib :runtime :devel :devellib :data :doc :supdoc | dry run 1496 s, build 1639 s |
+
+The whole run of `build-source.sh STAGE=1` took 3183 s. A second run skips all
+twelve packages and commits nothing (13 s).
+
+**The recipe differs from the label.** After the commit the recipe was changed
+in two places, and `gcc:source=16.2.0-1` has neither: the symbol version check
+(see rpm: provisions) and a guard against the source gcc in the build chroot
+(see Rebuilding gcc). So `build-source.sh STAGE=1` now plans a commit of gcc,
+and its dry run stops at the guard, so nothing is committed.
+16.2.0-1 was accepted as it is on 2026-12-22, without a second source count:
+stage 2 builds gcc again, with the working recipe's check.
+
+**Source.** `gcc-16.2.0.tar.xz` from ftp.gnu.org (sha256
+`e6738e29...81085c3e`), the newest release on 2026-12-22. Its sha512 matches
+`sha512.sum` on gcc.gnu.org and the GPG signature verifies (Richard Guenther,
+`13975A70...981C74C7`). Fedora builds `16.2.1-20261029`, a snapshot of the
+release branch, so its hash cannot match and the branch fixes are absent. No
+patches.
+
+**Configure and make.** Out of tree, `--build`, `--host` and `--target`
+`aarch64-unknown-linux-gnu`, `--enable-bootstrap`,
+`--enable-languages=c,c++,lto`, then `make bootstrap`. BOOT_CFLAGS are not
+changed: stages 2 and 3 are built with gcc's default `-g -O2`. The build log
+has `Comparing stages 2 and 3` and `Comparison successful.`; the recipe fails
+without both lines, so the committed build passed the same assertion.
+
+rMake's log of the commit build is not kept. The comparison lines, the
+testsuite counts and the program output reported below were read from an
+earlier full dry run of the same recipe without the `r.Doc` line. For the
+committed build they follow only from the cook's assertions: the comparison,
+the testsuite minimum and failure list, and the program checks fail the cook.
+
+Deviations from Fedora 45's `gcc.spec` (aarch64):
+- The release, not the snapshot; none of Fedora's patches.
+- Languages c, c++ and lto only (no fortran, objc, ada, go, d, m2, cobol,
+  algol68, jit); no offload targets.
+- `--disable-multilib` (Fedora: `--enable-multilib`, ILP32 libraries).
+- `--without-isl` (no Graphite; Fedora ships `libisl.so.23`), `--without-zstd`
+  (LTO streams use zlib), `--disable-nls` (no message catalogs),
+  `--disable-libcc1`, `--disable-libquadmath`, `--disable-libssp`.
+- No `--with-build-config=bootstrap-lto`, no `--enable-link-serialization`,
+  no profiledbootstrap: the compiler is not LTO or PGO optimised.
+- Fedora's `redhat-rpm-config` optflags, hardening specs, annobin and
+  `LDFLAGS_FOR_TARGET=-Wl,-z,relro,-z,now` are not used.
+- No `--with-bugurl`. `--enable-host-pie --enable-host-bind-now` and default
+  PIE are not set (the first two are RHEL only in the spec).
+- `MAKEINFO=true`: no info manuals (no label has makeinfo).
+
+**Toolchain of the build (FR-11).** The compiler is the capsules `gcc`,
+`gcc-c++` and `libstdc++-devel` 16.2.1 from fc45-devel, which bring `cpp`,
+`libgcc`, `libstdc++`, `libgomp`, `libatomic`, `libasan`, `libubsan` and
+`libxcrypt` capsules. binutils, glibc, gmp, mpfr, libmpc and kernel-headers
+are the 1-stage1 troves; `zlib-ng-compat` is the source trove on fc45. The
+`installing` blocks of the job list no glibc, binutils, gmp, mpfr, libmpc or
+kernel-headers capsule, and the recipe stops the cook if one is installed.
+`libxcrypt-devel` (which requires the capsule glibc) is not needed.
+
+**Rebuilding gcc.** The above holds for the first build, made when 1-stage1 had
+no gcc. Now the resolver adds the source `gcc` (:runtime, :devel, :devellib,
+:lib, :data) to the chroot next to the capsule: the `gcc-c++` capsule requires
+`rpm: gcc` and the `gcc` capsule `rpm: cpp` and `rpm: libgcc`, the source trove
+provides these, and 1-stage1 is ahead of fc45-devel. Naming the label in
+buildRequires (`gcc=@bootstrap:fc45-devel`) does not change that. The two
+compilers own the same paths and the source one was the `gcc` that ran. The
+recipe now stops such a cook (`conary query gcc:runtime`). A rebuild needs a
+way to keep the source gcc out of the chroot, or a decision to bootstrap with
+it, which departs from FR-11.
+
+**Packaging.**
+
+| component | contents | Fedora packages |
+|---|---|---|
+| :lib | libgcc_s, libstdc++, libatomic, libgomp, libitm, libasan, libubsan, libtsan, liblsan, libhwasan | libgcc, libstdc++, libatomic, libgomp, libasan, libubsan (and libitm, libtsan, liblsan, libhwasan) |
+| :runtime | gcc, g++, cc, c++, cpp, `/usr/lib/cpp`, gcov*, cc1, cc1plus, lto1, collect2, crt objects, plugin tool | gcc, gcc-c++, cpp |
+| :devel | C, C++, sanitizer, OpenMP and plugin headers | gcc, libstdc++-devel, gcc-plugin-devel |
+| :devellib | libgcc.a, libstdc++.a, libsupc++.a, the other static libraries, `.so` links and scripts, spec files | gcc, libstdc++-devel, libstdc++-static |
+| :data | libstdc++ gdb printers | libstdc++ |
+| :doc, :supdoc | man pages, two info files; README, NEWS, licences | gcc, cpp |
+
+`:lib` requires no compiler part, so the runtime libraries can be installed
+alone. `gcc:runtime` requires `gcc:devel`, `gcc:devellib`, `gcc:lib`,
+`binutils:runtime`, `glibc:devel`, `glibc:devellib` and `kernel-headers:devel`.
+c89 and c99 (Fedora shell wrappers) are not shipped.
+
+**Stripping.** The recipe sets `r.macros.strip = 'strip -g'` and strips
+libexec itself (the Strip policy does not look there): debug information is
+removed, symbol tables stay, static libraries keep their symbols. Sizes in
+bytes, capsule then trove: cc1 40668464 / 44778696, cc1plus 43720496 /
+47678664, lto1 39278424 / 43202704, gcc 1485704 / 2645560, libstdc++.so.6
+2760936 / 3355536, libasan.so.8 1615632 / 1880968, libgcc.a 3332192 /
+3204760. Fedora strips fully and moves the debug data to debuginfo packages.
+
+**Testsuite.** In the cook, 30 and 10 minute limits: `check-gcc
+RUNTESTFLAGS=execute.exp` (24628 expected passes, 67 unsupported) and
+`check-gcc-c++ RUNTESTFLAGS=dg.exp=eh/*` (884 passes, 41 unsupported). No
+FAIL, XPASS, UNRESOLVED or ERROR, so `expected-fail.txt` is empty; the cook
+requires 24000 and 850 passes. Not run: the rest of the gcc and g++
+testsuites (including all compile, diagnostic, optimisation, sanitizer and LTO
+tests) and the libstdc++, libgomp, libatomic, libitm and libgcc testsuites.
+
+**Program checks.** In the cook the installed gcc and g++ compile and run
+`hello.c` and `hello.cc` (vector, iostream, a thrown exception) with cc1,
+cc1plus, headers, libstdc++.so.6 and libgcc_s.so.1 of `%(destdir)s`.
+
+After the commit (US-005), `check-stage1-chroot.sh` assembles a root with
+`conary update gcc=localhost@warren:1-stage1 filesystem --resolve`, refuses
+any toolchain capsule (`source_state.py refuse-toolchain-capsules`, the deny
+pattern of `build-roots.md`) and compiles and runs the same two programs in a
+chroot, also with `-static-libstdc++ -static-libgcc` and `-static`:
+
+```
+devenv/run --root env REPO_MODE=hosted bash /distro/check-stage1-chroot.sh --force
+```
+
+The root has 17 troves: binutils, gcc, glibc, gmp, kernel-headers, libmpc and
+mpfr from 1-stage1, and fedora-gpg-keys, fedora-release, fedora-release-common,
+fedora-release-identity-basic, fedora-repos, filesystem,
+redhat-systemd-presets, redhat-systemd-presets-common, setup and
+zlib-ng-compat from fc45. `conary update` exits 1 there with `error:
+/sbin/ldconfig is not available` (no `glibc:runtime`); the script accepts
+exactly that error and no other.
+
+**rpm: provisions** (FR-7). Provided, each also as `[aarch-64]`: `gcc`, `cpp`,
+`libgcc`, `libgomp`, `libatomic`, `libasan`, `libubsan`; and `SONAME[64bit]`
+with symbol versions for libasan.so.8, libatomic.so.1, libgcc_s.so.1,
+libgomp.so.1 and libubsan.so.1. The recipe compares these versions with
+`readelf` in the cook. In the committed 16.2.0-1 that comparison is not
+enforced: its `bad=1` was set in a pipeline subshell and lost, so a mismatch was
+only printed. The dry run's log shows the five libraries with the expected
+versions and no mismatch line. The fixed step, run on the libraries of the
+committed `gcc:lib` with the real `readelf`, passes, and fails with a wrong
+version in the list. It has not run in a cook. This
+covers every unversioned requirement the capsules have on these names except
+those below. Not provided:
+- `libstdc++`, `libstdc++[aarch-64]`, `libstdc++-devel`, `libstdc++.so.6[64bit]`
+  (required by the `gcc-c++` and `libstdc++-devel` capsules): Conary cannot
+  parse an `rpm:` name with a `+`. A stage-2 build that drops those two
+  capsules is not affected.
+- `gcc-c++`: the same limit; nothing requires it.
+- every name with a Fedora version or release (`gcc-16.2.1-3.fc45`,
+  `cpp-16.2.1-3.fc45`, `libgomp-16.2.1-3.fc45`, ...), so the capsules that
+  require them keep requiring each other.
+- nothing for libtsan, liblsan, libitm or libhwasan: no capsule requires them.
+
+**Files** (`compare-files`, the capsules gcc, cpp, gcc-c++, libstdc++-devel,
+libstdc++, libgcc, libgomp, libatomic, libasan and libubsan against the trove,
+`aarch64-redhat-linux` read as `aarch64-unknown-linux-gnu`): `capsule files
+1193, source files 1627, missing 238, extra 672`.
+- missing: 29 `.build-id` files; 43 locale files; 108 doc, 10 licence and 6
+  info files (the licence texts are in `/usr/share/doc/gcc-16.2.0`); 8 files
+  of `/usr/share/gcc-16` and 2 of `/usr/share/gdb` (all Python bytecode);
+  `c89`, `c99`, `libisl.so.23`, `rpmver`, `/usr/libexec/getconf/default`;
+  `/lib64/libgcc_s-16-20261029.so.1` (ours is `/usr/lib64/libgcc_s.so.1`).
+- missing, moved: the static libraries, `.so` links and spec files that Fedora
+  keeps in `/usr/lib/gcc/aarch64-redhat-linux/16` are in `/usr/lib64` here
+  (gcc's own layout).
+- missing, matters later: `/usr/lib64/bfd-plugins/liblto_plugin.so`. Plain
+  `ar`, `nm` and `ranlib` do not load the LTO plugin without it; use
+  `gcc-ar`, `gcc-nm` and `gcc-ranlib` for LTO static libraries.
+- extra: 613 plugin headers, the triplet names of `gcc-ar`, `gcc-nm` and
+  `gcc-ranlib`, `gtype.state`, `gengtype`, the sanitizer and libitm files of
+  Fedora packages not compared, three man pages (fsf-funding, gfdl, gpl),
+  `libitm.info` and the 7 files of `/usr/share/doc/gcc-16.2.0`.
+
+**For 14.1.**
+- A bare `gcc` in buildRequires now resolves to this trove (1-stage1 is ahead
+  of fc45-devel), while the `gcc-c++` capsule requires
+  `gcc-16.2.1-3.fc45`. Recipes of stage 2 have to name the source components
+  and not ask for `gcc-c++`: with it the source gcc and the capsule gcc both
+  land in the chroot (Rebuilding gcc above).
+- A recipe that names the capsule `glibc-devel` still pulls in the capsule
+  glibc (above).
+- `check-stage1-chroot.sh` shows the deny check to reuse.
 
 ## The devel label (commit-devel.sh)
 

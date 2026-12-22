@@ -1,0 +1,324 @@
+# GCC (C, C++ and LTO), built from the upstream release tarball for the Warren
+# toolchain (stage 1).  Not generated: written by hand for Warren, tracked by
+# hand.  The same trove name as the Fedora capsule, so that conary update
+# replaces the capsule by name.
+#
+# Source: gcc-16.2.0.tar.xz from ftp.gnu.org (gnu/gcc), the newest upstream
+# release on 2026-12-22.  The SHA-256 below was computed from the download.
+# The second source is upstream's sha512.sum on gcc.gnu.org
+# (pub/gcc/releases/gcc-16.2.0), which matches; the tarball's GPG signature
+# verified against the GNU keyring (Richard Guenther, 13975A70...981C74C7).
+# Fedora's gcc 16.2.1 is a snapshot of the release branch (2026-10-29), so its
+# hash cannot match and this trove's version differs from the capsule's.
+# Conary's source actions have no SHA-256 keyword, so the recipe checks every
+# pinned hash itself, before the tarball is extracted; a mismatch fails the
+# cook.  No patches.
+#
+# Configured out of tree like Fedora 45's gcc.spec, a reference for flags
+# only, for aarch64 with explicit --build, --host and --target.  The flags
+# that differ and why are listed in docs/build-notes.md.  make bootstrap (not
+# profiledbootstrap) builds the compiler three times with BOOT_CFLAGS at gcc's
+# default (-g -O2) and compares stage 2 with stage 3; the cook fails unless
+# the build log says the comparison succeeded.  The compiler of stage 1 is
+# the fc45-devel capsule gcc and gcc-c++.
+#
+# The chroot must hold one glibc, the source build of localhost@warren:
+# 1-stage1: glibc is named by component here, and the cook stops if a capsule
+# of the toolchain's libraries is installed (rMake installs two troves with
+# the same paths without an error).
+#
+# After the bootstrap, in the cook: gcc's execution tests (check-gcc
+# execute.exp) and the g++ exception tests (check-gcc-c++ dg.exp=eh/*) under
+# DejaGnu's runtest; the rest of the testsuite is not run.  check-results.sh
+# (the same file as recipes/binutils') prints the summaries and compares every
+# FAIL, XPASS, UNRESOLVED and ERROR line with expected-fail.txt, and the cook
+# requires a minimum number of passes (the first run had 24628 and 884, with
+# no failure, so expected-fail.txt is empty).
+#
+# After the install, in the cook: the installed gcc and g++ compile and run
+# hello.c and hello.cc with the cc1, cc1plus, headers, libstdc++.so.6 and
+# libgcc_s.so.1 of %(destdir)s.
+#
+# Components: :lib holds only the runtime libraries (libgcc_s, libstdc++,
+# libatomic, libgomp, libitm, the sanitizers) and needs no compiler part;
+# :runtime the drivers, cpp, cc1, cc1plus, lto1 and the crt objects; :devel
+# the headers; :devellib the static libraries and the .so links and scripts.
+# :runtime requires the other three, binutils, glibc's headers and crt files,
+# and the kernel headers, so that installing gcc gives a compiler that links.
+
+
+class Gcc(CPackageRecipe):
+    name = 'gcc'
+    version = '16.2.0'
+    sha256 = 'e6738e29597f733270731aa90600f37ffdc045079dfc27ec7e8192cc81085c3e'
+
+    # the files of this recipe's directory: committed with the recipe, pinned
+    # here so that a change of one is a change of the recipe
+    local_sha256 = {
+        'check-results.sh':
+            'a76de2eef9cd99ded8bfd5f3a3486cf81251e8ecbca809c2791962c1cdd7a49f',
+        'expected-fail.txt':
+            'c25ea240f716d8e895e78fb3dbb7c90c49e3dff066b4cec7facf4ac4ebcba2c6',
+        'hello.c':
+            '9e8923edbb95a82c00aa785ade0c35eac1b344638c0cc17ce869c86373c4e46f',
+        'hello.cc':
+            '90cced53928c6a366f7d1503732b388ea5d42cc6a7692c1a679e418e57e2a1f5',
+    }
+
+    # the symbol versions of the libraries, for the rpm: soname provisions
+    # capsules require; compared in the cook with readelf's ('' for a library
+    # without versions)
+    soname_versions = {
+        'libasan.so.8': '',
+        'libatomic.so.1': 'LIBATOMIC_1.0 LIBATOMIC_1.1 LIBATOMIC_1.2',
+        'libgcc_s.so.1': 'GCC_11.0 GCC_13.0.0 GCC_14.0 GCC_14.0.0 GCC_16.0 '
+            'GCC_3.0 GCC_3.3 GCC_3.3.1 GCC_3.4 GCC_3.4.2 GCC_3.4.4 GCC_4.0.0 '
+            'GCC_4.2.0 GCC_4.3.0 GCC_4.5.0 GCC_4.7.0 GCC_7.0.0 GLIBC_2.0',
+        'libgomp.so.1': 'GOACC_2.0 GOACC_2.0.1 GOACC_2.0.2 GOMP_1.0 GOMP_2.0 '
+            'GOMP_3.0 GOMP_4.0 GOMP_4.0.1 GOMP_4.5 GOMP_5.0 GOMP_5.0.1 '
+            'GOMP_5.1 GOMP_5.1.1 GOMP_5.1.2 GOMP_5.1.3 GOMP_6.0 GOMP_6.0.1 '
+            'GOMP_PLUGIN_1.0 GOMP_PLUGIN_1.1 GOMP_PLUGIN_1.2 GOMP_PLUGIN_1.3 '
+            'GOMP_PLUGIN_1.4 OACC_2.0 OACC_2.0.1 OACC_2.5 OACC_2.5.1 '
+            'OACC_2.6 OACC_2.6.1 OMP_1.0 OMP_2.0 OMP_3.0 OMP_3.1 OMP_4.0 '
+            'OMP_4.5 OMP_5.0 OMP_5.0.1 OMP_5.0.2 OMP_5.1 OMP_5.1.1 OMP_5.2',
+        'libubsan.so.1': '',
+    }
+
+    # Build requirements by package name: the capsules' components are :rpm,
+    # not :runtime, so the defaults of CPackageRecipe do not resolve.  gcc,
+    # gcc-c++ and libstdc++-devel are the fc45-devel capsules (the bootstrap
+    # compiler) and make is one too; conary and conary-policy are on
+    # localhost@warren:tools; zlib-ng-compat is the source build on
+    # localhost@bootstrap:fc45.  Everything else by component is a source
+    # build of localhost@warren:1-stage1: the bare names glibc-devel and
+    # binutils are capsules and are never used.
+    clearBuildReqs()
+    buildRequires = [
+        'glibc:runtime',
+        'glibc:lib',
+        'glibc:devel',
+        'glibc:devellib',
+        'binutils:runtime',
+        'binutils:lib',
+        'kernel-headers:devel',
+        'gmp:devel',
+        'gmp:devellib',
+        'gmp:lib',
+        'mpfr:devel',
+        'mpfr:devellib',
+        'mpfr:lib',
+        'libmpc:devel',
+        'libmpc:devellib',
+        'libmpc:lib',
+        'zlib-ng-compat:devel',
+        'zlib-ng-compat:devellib',
+        'zlib-ng-compat:lib',
+        'dejagnu:runtime',
+        'dejagnu:data',
+        'expect:runtime',
+        'expect:lib',
+        'tcl:runtime',
+        'tcl:lib',
+        'tcl:data',
+        'gcc',
+        'gcc-c++',
+        'libstdc++-devel',
+        'make',
+        'conary',
+        'conary-policy',
+        'python3',
+        'bash',
+        'coreutils',
+        'filesystem',
+        'findutils',
+        'gawk',
+        'grep',
+        'sed',
+        'tar',
+        'xz',
+        'gzip',
+        'diffutils',
+    ]
+
+    def setup(r):
+        r.macros.sha256 = r.sha256
+        r.macros.sums = ''.join('%s  %s\\n' % (h, f) for f, h in
+                                sorted(r.local_sha256.items()))
+        r.macros.sonames = ''.join('%s:%s\\n' % (s, v) for s, v in
+                                   sorted(r.soname_versions.items()))
+        r.macros.tarball = 'gcc-%s.tar.xz' % r.version
+        r.macros.gccmajor = r.version.split('.')[0]
+        # eu-strip is not in the chroot, and the Strip policy would skip
+        r.macros.strip = 'strip -g'
+        # the tarball is not extracted by addSource
+        r.addSource('https://ftp.gnu.org/gnu/gcc/gcc-%s/%%(tarball)s' % r.version)
+        for f in sorted(r.local_sha256):
+            r.addSource(f)
+        r.Run("printf '%(sha256)s  %(tarball)s\\n%(sums)s' | sha256sum -c -")
+        r.Run('tar -xJf %(tarball)s --strip-components=1')
+        # one glibc, and the stage-1 libraries, never their capsules
+        r.Run('conary query glibc:lib && '
+              'for t in glibc:rpm glibc-common glibc-devel '
+              'glibc-minimal-langpack binutils:rpm gmp:rpm mpfr:rpm '
+              'libmpc:rpm kernel-headers:rpm; do '
+              'if conary query $t > /dev/null 2>&1; then '
+              'echo "a toolchain capsule is in the chroot: $t"; exit 1; fi; '
+              'done; echo "no toolchain library capsule in the chroot"')
+        # The capsule compiler builds this gcc, not an earlier build of it.
+        # Once a gcc is on 1-stage1 the resolver takes it too, for the
+        # capsules' rpm: gcc, cpp and libgcc, so a rebuild stops here
+        # (docs/build-notes.md)
+        r.Run('conary query gcc:rpm > /dev/null && '
+              'if conary query gcc:runtime > /dev/null 2>&1; then '
+              'echo "the stage-1 gcc is in the chroot"; exit 1; fi')
+        # what builds this gcc
+        r.Run('gcc --version | head -n 1 && g++ --version | head -n 1 && '
+              'as --version | head -n 1 && ld --version | head -n 1 && '
+              'sha256sum /usr/lib64/libc.so.6 /usr/lib/ld-linux-aarch64.so.1 '
+              '/usr/include/linux/version.h && '
+              'gcc -o hello-capsule hello.c && ./hello-capsule && '
+              'g++ -o hello-capsule-cc hello.cc && ./hello-capsule-cc')
+        r.Run('mkdir build && cd build && { ../configure '
+              '--prefix=/usr --mandir=%(mandir)s --infodir=%(infodir)s '
+              '--build=aarch64-unknown-linux-gnu '
+              '--host=aarch64-unknown-linux-gnu '
+              '--target=aarch64-unknown-linux-gnu '
+              '--enable-bootstrap --enable-languages=c,c++,lto '
+              '--enable-shared --enable-threads=posix '
+              '--enable-checking=release --with-system-zlib '
+              '--enable-__cxa_atexit --disable-libunwind-exceptions '
+              '--enable-gnu-unique-object --enable-linker-build-id '
+              '--with-gcc-major-version-only --enable-plugin '
+              '--enable-initfini-array --enable-libstdcxx-backtrace '
+              '--with-libstdcxx-zoneinfo=%(datadir)s/zoneinfo '
+              '--enable-gnu-indirect-function --with-linker-hash-style=gnu '
+              '--disable-multilib --disable-libssp --disable-libquadmath '
+              '--disable-libcc1 --without-isl --without-zstd --disable-nls '
+              '|| { cat config.log; false; }; }')
+        # the log is very long: to a file, its end printed on failure
+        r.Make('-j8 MAKEINFO=true bootstrap > ../bootstrap.log 2>&1 '
+               '|| { tail -n 200 ../bootstrap.log; false; }', dir='build')
+        r.Run('cd build && '
+              'grep "Comparing stages 2 and 3" ../bootstrap.log && '
+              'grep "Comparison successful[.]" ../bootstrap.log && '
+              '! grep "Bootstrap comparison failure" ../bootstrap.log && '
+              'grep -E "gcc version|checking for the correct version of '
+              '(gmp|mpfr|mpc)|^(gmp|mpfr|mpc)(libs|inc)=" config.log')
+        # the testsuite, before the install; a run that hits its time limit
+        # fails the cook
+        r.Run('cd build && { '
+              'timeout 1800 make -k -j8 check-gcc RUNTESTFLAGS=execute.exp '
+              'MAKEINFO=true < /dev/null > ../testsuite.log 2>&1 && '
+              'timeout 600 make -k -j8 check-gcc-c++ '
+              'RUNTESTFLAGS="dg.exp=eh/*" '
+              'MAKEINFO=true < /dev/null >> ../testsuite.log 2>&1 || '
+              '{ tail -n 100 ../testsuite.log; false; }; } && '
+              'sh ../check-results.sh ../expected-fail.txt '
+              'gcc/testsuite/gcc/gcc.sum gcc/testsuite/g++/g++.sum && '
+              'for s in gcc:24000 g++:850; do '
+              'sum=gcc/testsuite/${s%%:*}/${s%%:*}.sum; '
+              "n=$(sed -n 's/^# of expected passes[[:space:]]*//p' $sum | tail -n 1); "
+              '[ "$n" -ge ${s#*:} ] || '
+              '{ echo "$sum: only $n passes, expected ${s#*:}"; exit 1; }; '
+              'done')
+        r.MakeInstall('MAKEINFO=true', dir='build')
+        r.Remove('%(libdir)s/*.la', '%(libexecdir)s/gcc/*/*/*.la',
+                 '%(infodir)s/dir', allowNoMatch=True)
+        r.Remove('%(libexecdir)s/gcc/*/*/install-tools',
+                 '%(prefix)s/lib/gcc/*/*/install-tools', recursive=True,
+                 allowNoMatch=True)
+        # gdb's printer is not a library: where gdb auto-loads it from
+        r.Run('D=%(destdir)s && '
+              'mkdir -p $D%(datadir)s/gdb/auto-load%(libdir)s && '
+              'mv $D%(libdir)s/libstdc++.so.*-gdb.py '
+              '$D%(datadir)s/gdb/auto-load%(libdir)s/')
+        # the Strip policy does not look into libexec (cc1, cc1plus, lto1)
+        r.Run('find %(destdir)s%(libexecdir)s/gcc -type f -perm /111 '
+              '-exec strip -g {} +')
+        r.Symlink('gcc', '%(bindir)s/cc')
+        r.Symlink('../bin/cpp', '%(prefix)s/lib/cpp')
+
+        # The installed compiler: its own cc1, cc1plus and C++ headers, and
+        # programs that run with its libstdc++ and libgcc_s
+        r.Run('D=$(realpath %(destdir)s) && '
+              'export LD_LIBRARY_PATH=$D%(libdir)s && '
+              'G=$D%(bindir)s/gcc && X=$D%(bindir)s/g++ && '
+              '$G --version | head -n 1 && $X --version | head -n 1 && '
+              'cc1=$(realpath $($G -print-prog-name=cc1)) && '
+              'cc1plus=$(realpath $($X -print-prog-name=cc1plus)) && '
+              'echo "cc1: $cc1" && echo "cc1plus: $cc1plus" && '
+              'case $cc1 in $D%(libexecdir)s/gcc/*) ;; *) false ;; esac && '
+              'case $cc1plus in $D%(libexecdir)s/gcc/*) ;; *) false ;; esac && '
+              '$X -E -x c++ -v hello.cc > /dev/null 2> includes.txt && '
+              "for d in $(sed -n '/search starts here/,/End of search/"
+              "{/^ /p}' includes.txt); do realpath -m $d; done > dirs.txt && "
+              'cat dirs.txt && '
+              'grep -qx "$D%(includedir)s/c++/%(gccmajor)s" dirs.txt && '
+              '! grep -q "^%(includedir)s/c++" dirs.txt && '
+              '$G -v -o hello-c hello.c 2> gcc.v && grep "/cc1 " gcc.v && '
+              '$X -v -o hello-cc hello.cc 2> gxx.v && grep "/cc1plus " gxx.v '
+              '&& ./hello-c && ./hello-cc > hello-cc.out && cat hello-cc.out && '
+              'grep -qx "caught thrown 1 2 3" hello-cc.out && '
+              'grep -q " $D%(libdir)s/libstdc++[.]so[.]6" hello-cc.out && '
+              'grep -q " $D%(libdir)s/libgcc_s[.]so[.]1" hello-cc.out && '
+              '! grep -Eq " %(libdir)s/lib(stdc[+][+]|gcc_s)" hello-cc.out')
+        # the symbol versions of the rpm: provisions are those of the files
+        r.Run('D=%(destdir)s && printf \'%(sonames)s\' | '
+              'while IFS=: read -r so want; do '
+              'f=$D%(libdir)s/$so; [ -e $f ] || exit 1; '
+              'have=$(readelf -V $f | '
+              "sed -n 's/.*Name: \\([A-Z][A-Za-z0-9_.]*\\)$/\\1/p' | "
+              "sort -u | tr '\\n' ' '); "
+              "want=$(printf '%%s\\n' $want | sort -u | grep . | tr '\\n' ' '); "
+              'echo "$so: $have"; [ "$have" = "$want" ] || '
+              '{ echo "rpm: provision of $so says: $want"; exit 1; }; '
+              'done || exit 1')
+
+        r.ComponentSpec('lib', '%(libdir)s/lib(gcc_s|stdc[+][+]|atomic|gomp|'
+                        'itm|asan|hwasan|lsan|tsan|ubsan)[.]so[.][^/]*')
+        r.ComponentSpec('devellib', '%(libdir)s/[^/]*[.](a|o|so|spec)',
+                        '%(libdir)s/libstdc[+][+][.]modules[.]json',
+                        '%(prefix)s/lib/gcc/[^/]*/%(gccmajor)s/[^/]*[.]'
+                        '(a|so|spec)')
+        r.ComponentSpec('devel', '%(includedir)s/',
+                        '%(prefix)s/lib/gcc/[^/]*/%(gccmajor)s/include/',
+                        '%(prefix)s/lib/gcc/[^/]*/%(gccmajor)s/include-fixed/',
+                        '%(prefix)s/lib/gcc/[^/]*/%(gccmajor)s/plugin/include/')
+        r.ComponentSpec('runtime', '%(bindir)s/', '%(libexecdir)s/gcc/',
+                        '%(prefix)s/lib/cpp',
+                        '%(prefix)s/lib/gcc/[^/]*/%(gccmajor)s/[^/]*[.]o',
+                        '%(prefix)s/lib/gcc/[^/]*/%(gccmajor)s/plugin/gtype[.]state')
+        # libgcc.a, crtbegin.o and their directory are where gcc looks: the
+        # policy would move the archives to /usr/lib64
+        r.FixupMultilibPaths(exceptions='%(prefix)s/lib/gcc/')
+        # only the files at the top of the tree are documentation: not the
+        # hundreds of README files below it, nor any ChangeLog
+        # (a list: conary reads a tuple as one filter with a file mode)
+        r.AutoDoc(exceptions=['/[^/]+/.*', '.*/ChangeLog.*'])
+        # the licence texts AutoDoc does not recognise by name
+        r.Doc('COPYING3', 'COPYING.RUNTIME', 'COPYING.LIB', 'COPYING3.LIB')
+        for dep in ('gcc:devel', 'gcc:devellib', 'gcc:lib', 'binutils:runtime',
+                    'glibc:devel', 'glibc:devellib', 'kernel-headers:devel'):
+            r.Requires(dep, '%(bindir)s/gcc')
+        # the unversioned names capsules require, on a file of this trove
+        # each; never a name with a Fedora version or release
+        # None with a '+' (gcc-c++, libstdc++, libstdc++-devel,
+        # libstdc++.so.6): Conary cannot parse such an rpm: name; only the
+        # capsules gcc-c++ and libstdc++-devel require them
+        for dep, path in (
+                ('gcc', '%(bindir)s/gcc'),
+                ('cpp', '%(bindir)s/cpp'),
+                ('libgcc', '%(libdir)s/libgcc_s[.]so[.]1'),
+                ('libgomp', '%(libdir)s/libgomp[.]so[.]1[.][0-9.]+'),
+                ('libatomic', '%(libdir)s/libatomic[.]so[.]1[.][0-9.]+'),
+                ('libasan', '%(libdir)s/libasan[.]so[.]8[.][0-9.]+'),
+                ('libubsan', '%(libdir)s/libubsan[.]so[.]1[.][0-9.]+')):
+            r.Provides('rpm: %s' % dep, path)
+            r.Provides('rpm: %s[aarch-64]' % dep, path)
+        for so, versions in sorted(r.soname_versions.items()):
+            flags = '(%s)' % versions if versions else ''
+            name = so.replace('.', '[.]')
+            path = '%(libdir)s/' + name
+            if so != 'libgcc_s.so.1':
+                path += '[.][0-9.]+'
+            r.Provides('rpm: %s[64bit]%s' % (so, flags), path)

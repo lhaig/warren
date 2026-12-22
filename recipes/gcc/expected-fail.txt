@@ -1,0 +1,5 @@
+# Warren: gcc test failures that are accepted, one "LINE<TAB>reason" per line.
+# LINE is a whole FAIL, XPASS, UNRESOLVED or ERROR line of a .sum file of
+# `make check-gcc RUNTESTFLAGS=execute.exp` (gcc/testsuite/gcc/gcc.sum) or
+# `make check-gcc-c++ RUNTESTFLAGS=dg.exp=eh/*` (gcc/testsuite/g++/g++.sum).
+# check-results.sh compares them in the cook; any other line fails the build.

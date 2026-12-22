@@ -396,6 +396,22 @@ def test_dry_run_only_commits_nothing_and_looks_at_one_package(tmp_path):
         assert later not in log, later
 
 
+def test_dry_run_only_keeps_the_changeset_only_when_asked(tmp_path):
+    kept = tmp_path / "kept.ccs"
+    p, log = stage_run(tmp_path, "1", "gmp\n", state="commit",
+                       DRY_RUN_ONLY="gmp", KEEP_DRY_CHANGESET=str(kept))
+    assert p.returncode == 0, p.stderr
+    assert kept.exists()
+    assert "source: gmp: dry run changeset kept in %s" % kept in p.stdout
+    assert "rmake commit" not in log
+    # unset, as before: nothing is kept and nothing says so
+    p, _ = stage_run(tmp_path / "unset", "1", "gmp\n", state="commit",
+                     DRY_RUN_ONLY="gmp")
+    assert p.returncode == 0, p.stderr
+    assert "changeset kept" not in p.stdout
+    assert not list((tmp_path / "unset").rglob("kept.ccs"))
+
+
 def test_dry_run_only_does_nothing_for_a_recipe_that_is_on_the_label(tmp_path):
     p, log = stage_run(tmp_path, "1", "gmp\n", state="unchanged",
                        decision="build", DRY_RUN_ONLY="gmp")

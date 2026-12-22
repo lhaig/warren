@@ -2,10 +2,10 @@
 # `STAGE=1 build-source.sh WORKDIR` (the toolchain, built against fc45), in
 # build order.  One `NAME` per line, recipes/NAME/NAME.recipe must exist;
 # '#' starts a comment.  kernel-headers, m4, gmp, mpfr, libmpc, tcl, expect,
-# dejagnu, binutils, bison and glibc have their recipes (m4 is gmp's build
-# requirement; tcl, expect and dejagnu, in that order, are the testsuite
+# dejagnu, binutils, bison, glibc and gcc have their recipes (m4 is gmp's
+# build requirement; tcl, expect and dejagnu, in that order, are the testsuite
 # binutils runs under DejaGnu's runtest; bison is glibc's build requirement,
-# PRD FR-10); gcc has none yet, so it stays a comment:
+# PRD FR-10; gcc is last, built against the stage-1 glibc and binutils):
 #
 kernel-headers
 m4
@@ -18,4 +18,4 @@ dejagnu
 binutils
 bison
 glibc
-# gcc
+gcc

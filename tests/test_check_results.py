@@ -1,4 +1,4 @@
-"""recipes/{tcl,binutils,glibc}/check-results.sh: the comparison of a test run with
+"""recipes/{tcl,binutils,gcc,glibc}/check-results.sh: the comparison of a test run with
 the list of accepted failures, run on small fixtures of the real formats."""
 import os
 import re
@@ -10,6 +10,13 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TCL = os.path.join(HERE, "recipes", "tcl", "check-results.sh")
 BINUTILS = os.path.join(HERE, "recipes", "binutils", "check-results.sh")
 GLIBC = os.path.join(HERE, "recipes", "glibc", "check-results.sh")
+# gcc's is a copy of binutils' (build-source.sh takes recipes/NAME only)
+GCC = os.path.join(HERE, "recipes", "gcc", "check-results.sh")
+
+
+@pytest.fixture(params=[BINUTILS, GCC], ids=["binutils", "gcc"])
+def dejagnu(request):
+    return request.param
 
 
 def run(script, *args):
@@ -101,7 +108,7 @@ def sum_text(passes=10, lines=()):
     return body + "\n\n\t\t=== ld Summary ===\n\n# of expected passes\t%d\n" % passes
 
 
-def bu_check(tmp_path, sums, expected="# comment\n"):
+def bu_check(script, tmp_path, sums, expected="# comment\n"):
     paths = []
     for i, text in enumerate(sums):
         if text is None:
@@ -111,17 +118,17 @@ def bu_check(tmp_path, sums, expected="# comment\n"):
         p.write_text(text)
         paths.append(p)
     (tmp_path / "expected").write_text(expected)
-    return run(BINUTILS, tmp_path / "expected", *paths)
+    return run(script, tmp_path / "expected", *paths)
 
 
-def test_binutils_clean_summaries_pass_and_are_printed(tmp_path):
-    r = bu_check(tmp_path, [sum_text(), sum_text(7)])
+def test_binutils_clean_summaries_pass_and_are_printed(dejagnu, tmp_path):
+    r = bu_check(dejagnu, tmp_path, [sum_text(), sum_text(7)])
     assert r.returncode == 0, r.stderr
     assert "# of expected passes\t10" in r.stdout and "\t7" in r.stdout
 
 
-def test_binutils_accepted_failures_pass_and_are_printed(tmp_path):
-    r = bu_check(tmp_path, [sum_text(lines=["FAIL: Build pr26094-1", "FAIL: merge4"])],
+def test_binutils_accepted_failures_pass_and_are_printed(dejagnu, tmp_path):
+    r = bu_check(dejagnu, tmp_path, [sum_text(lines=["FAIL: Build pr26094-1", "FAIL: merge4"])],
                  "FAIL: Build pr26094-1\tenvironment\nFAIL: merge4\tenvironment\n")
     assert r.returncode == 0, r.stderr
     assert "FAIL: Build pr26094-1" in r.stdout
@@ -129,40 +136,40 @@ def test_binutils_accepted_failures_pass_and_are_printed(tmp_path):
 
 @pytest.mark.parametrize("line", ["FAIL: ld-aarch64/new", "XPASS: something",
                                   "UNRESOLVED: a test", "ERROR: boom"])
-def test_binutils_any_other_failure_line_fails_and_is_named(tmp_path, line):
-    r = bu_check(tmp_path, [sum_text(lines=["FAIL: merge4", line])],
+def test_binutils_any_other_failure_line_fails_and_is_named(dejagnu, tmp_path, line):
+    r = bu_check(dejagnu, tmp_path, [sum_text(lines=["FAIL: merge4", line])],
                  "FAIL: merge4\tenvironment\n")
     assert r.returncode == 1
     assert "UNEXPECTED: " + line in r.stderr
 
 
-def test_binutils_whole_lines_are_compared_not_prefixes(tmp_path):
-    r = bu_check(tmp_path, [sum_text(lines=["FAIL: merge42"])],
+def test_binutils_whole_lines_are_compared_not_prefixes(dejagnu, tmp_path):
+    r = bu_check(dejagnu, tmp_path, [sum_text(lines=["FAIL: merge42"])],
                  "FAIL: merge4\tenvironment\n")
     assert r.returncode == 1
     assert "UNEXPECTED: FAIL: merge42" in r.stderr
 
 
-def test_binutils_a_missing_summary_means_the_suite_did_not_run(tmp_path):
-    r = bu_check(tmp_path, [sum_text(), None])
+def test_binutils_a_missing_summary_means_the_suite_did_not_run(dejagnu, tmp_path):
+    r = bu_check(dejagnu, tmp_path, [sum_text(), None])
     assert r.returncode == 1
     assert "missing or empty" in r.stderr
 
 
-def test_binutils_a_suite_without_passes_fails(tmp_path):
-    assert bu_check(tmp_path, [sum_text(passes=0)]).returncode == 1
-    assert bu_check(tmp_path, ["Running x.exp ...\n"]).returncode == 1
+def test_binutils_a_suite_without_passes_fails(dejagnu, tmp_path):
+    assert bu_check(dejagnu, tmp_path, [sum_text(passes=0)]).returncode == 1
+    assert bu_check(dejagnu, tmp_path, ["Running x.exp ...\n"]).returncode == 1
 
 
-def test_binutils_expected_failures_that_did_not_occur_are_only_a_note(tmp_path):
-    r = bu_check(tmp_path, [sum_text()], "FAIL: gone\tfixed\n")
+def test_binutils_expected_failures_that_did_not_occur_are_only_a_note(dejagnu, tmp_path):
+    r = bu_check(dejagnu, tmp_path, [sum_text()], "FAIL: gone\tfixed\n")
     assert r.returncode == 0
     assert "expected failure did not occur: FAIL: gone" in r.stdout
 
 
-def test_binutils_a_missing_list_fails(tmp_path):
+def test_binutils_a_missing_list_fails(dejagnu, tmp_path):
     (tmp_path / "s.sum").write_text(sum_text())
-    assert run(BINUTILS, tmp_path / "nolist", tmp_path / "s.sum").returncode == 1
+    assert run(dejagnu, tmp_path / "nolist", tmp_path / "s.sum").returncode == 1
 
 
 # ---- glibc: the build directory's tests.sum and the log of make check ----

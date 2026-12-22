@@ -363,3 +363,65 @@ def test_real_job_troves_parse_and_hold_no_capsule():
     with pytest.raises(ValueError):
         source_state.refuse_capsules(
             "kernel-headers", text + "  kernel-headers:rpm=7.3.3-1-0.1\n")
+
+
+# ---- refuse-toolchain-capsules (check-stage1-chroot.sh, task 14.1) ----
+
+CLEAN_ROOT = (
+    "gcc=localhost@warren:1-stage1/16.2.0-1-1\n"
+    "  gcc:lib=localhost@warren:1-stage1/16.2.0-1-1\n"
+    "glibc=localhost@warren:1-stage1/2.44-1-1\n"
+    "filesystem=localhost@bootstrap:fc45/3.18-1-1\n"
+    "make=localhost@bootstrap:fc45-devel/4.4-1-1\n"
+    "libzstd=localhost@bootstrap:fc45/1.5-1-1\n")
+
+
+def test_toolchain_check_accepts_a_source_toolchain_next_to_other_capsules():
+    troves = source_state.check_toolchain_troves(CLEAN_ROOT)
+    assert ("gcc", "localhost@warren:1-stage1") in troves
+    assert ("filesystem", "localhost@bootstrap:fc45") in troves
+
+
+@pytest.mark.parametrize("name", [
+    "gcc", "cpp", "gcc-c++", "glibc", "glibc-common", "glibc-devel",
+    "glibc-minimal-langpack", "binutils", "libgcc", "libstdc++",
+    "libstdc++-devel", "libgomp", "libatomic", "libasan", "libubsan", "gmp",
+    "mpfr", "libmpc", "kernel-headers", "libxcrypt", "libxcrypt-devel"])
+@pytest.mark.parametrize("line", [
+    "%s=localhost@bootstrap:fc45/1-1-1\n",
+    "  %s:rpm=/localhost@bootstrap:fc45-devel/1-1-1[is: aarch64]\n",
+    "[12:00:02] x installing 1 of 1:\n    %s:rpm="
+    "localhost@bootstrap:fc45/1-1-1[is: aarch64]\n"])
+def test_toolchain_check_refuses_each_capsule(name, line):
+    with pytest.raises(ValueError) as exc:
+        source_state.check_toolchain_troves(CLEAN_ROOT + line % name)
+    assert "%s=localhost@bootstrap:" % name in str(exc.value)
+
+
+@pytest.mark.parametrize("text", ["", "\n", "nothing here\n"])
+def test_toolchain_check_refuses_an_empty_list(text):
+    with pytest.raises(ValueError, match="no trove"):
+        source_state.check_toolchain_troves(text)
+
+
+def test_toolchain_check_needs_a_stage1_toolchain_trove():
+    text = ("gcc-x=localhost@other:x/1-1-1\n"
+            "filesystem=localhost@bootstrap:fc45/3.18-1-1\n"
+            "m4=localhost@warren:1-stage1/1-1-1\n")
+    with pytest.raises(ValueError, match="1-stage1"):
+        source_state.check_toolchain_troves(text)
+
+
+def test_toolchain_check_refuses_a_line_it_cannot_read():
+    # an unreadable trove line must not pass unchecked
+    with pytest.raises(ValueError, match="cannot parse"):
+        source_state.check_toolchain_troves(CLEAN_ROOT + "glibc=garbage\n")
+
+
+def test_toolchain_check_command(tmp_path, capsys):
+    f = tmp_path / "troves"
+    f.write_text(CLEAN_ROOT)
+    assert source_state.main(["refuse-toolchain-capsules", str(f)]) == 0
+    assert "no toolchain capsule" in capsys.readouterr().out
+    f.write_text(CLEAN_ROOT + "glibc=localhost@bootstrap:fc45/1-1-1\n")
+    assert source_state.main(["refuse-toolchain-capsules", str(f)]) == 1

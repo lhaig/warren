@@ -1,6 +1,7 @@
 """recipes/{m4,gmp,mpfr,libmpc,tcl,expect,dejagnu,binutils,bison,
-glibc}/*.recipe: the
-pinned sources and the builds of the stage-1 toolchain (tasks 12.4, 13.1, 13.2).
+glibc,gcc}/*.recipe: the
+pinned sources and the builds of the stage-1 toolchain (tasks 12.4, 13.1 to
+13.3).
 One table, one test per rule; PROFILE says where a package differs."""
 import hashlib
 import os
@@ -123,6 +124,18 @@ PINNED = {
               "https://ftp.gnu.org/gnu/glibc/glibc-%(version)s.tar.xz",
               ["bison:runtime", "bison:data", "m4:runtime",
                "kernel-headers:devel", "binutils:runtime", "binutils:lib"]),
+    # the newest upstream release; Fedora's 16.2.1 is a branch snapshot.
+    # Everything below gcc comes from the source troves of 1-stage1
+    "gcc": ("16.2.0",
+            "e6738e29597f733270731aa90600f37ffdc045079dfc27ec7e8192cc81085c3e",
+            "https://ftp.gnu.org/gnu/gcc/gcc-%(version)s/gcc-%(version)s.tar.xz",
+            ["glibc:runtime", "glibc:lib", "glibc:devel", "glibc:devellib",
+             "binutils:runtime", "binutils:lib", "kernel-headers:devel",
+             "gmp:devel", "gmp:devellib", "gmp:lib", "mpfr:devel",
+             "mpfr:devellib", "mpfr:lib", "libmpc:devel", "libmpc:devellib",
+             "libmpc:lib", "dejagnu:runtime", "dejagnu:data",
+             "expect:runtime", "expect:lib", "tcl:runtime", "tcl:lib",
+             "tcl:data"] + ZLIB),
 }
 NAMES = list(PINNED)
 NEW = ["tcl", "expect", "dejagnu", "binutils"]
@@ -168,6 +181,13 @@ PROFILE = {
         "local": ["check-results.sh", "expected-fail.txt", "version.c"],
         "check": "make -k", "static": True, "max_expected": 60,
         "not_required": {"binutils"}},
+    # gcc's static libraries are those of -devel; glibc and binutils are
+    # named by component only, never the capsules' bare names
+    "gcc": {
+        "local": ["check-results.sh", "expected-fail.txt", "hello.c",
+                  "hello.cc"],
+        "check": "check-gcc", "static": True,
+        "not_required": {"glibc-devel", "binutils"}},
 }
 
 
@@ -284,6 +304,8 @@ def test_build_requirements(name):
             "bash", "coreutils", "filesystem", "findutils", "gawk", "grep",
             "sed", "tar", "xz", "gzip", "diffutils"}
     need -= prof(name, "not_required", set())
+    # where a bare name is not required, it is a capsule that must not be named
+    assert not prof(name, "not_required", set()) & set(reqs)
     assert need <= set(reqs), sorted(need - set(reqs))
     # the libraries of the same stage come from the source troves of
     # localhost@warren:1-stage1 (components), never from a capsule name: a
@@ -304,6 +326,8 @@ def test_listed_in_build_order_after_kernel_headers():
     assert listed[5:9] == ["tcl", "expect", "dejagnu", "binutils"]
     # glibc's configure needs bison, which is built from source before it
     assert listed[9:11] == ["bison", "glibc"]
+    # gcc is built against the stage-1 glibc and binutils, so it is last
+    assert listed[11:] == ["gcc"]
 
 
 def test_gmp_provides_the_rpm_name_capsules_require():
@@ -398,7 +422,7 @@ def test_every_accepted_failure_has_a_reason(name):
         assert sep and test.strip() == test and test, line
         assert len(reason.strip()) >= 40, "explain " + test
         names.append(test)
-        if name == "binutils":
+        if name in ("binutils", "gcc"):
             assert re.match(r"(FAIL|XPASS|UNRESOLVED|ERROR): \S", test), test
         if name == "glibc":
             assert re.match(r"(FAIL|XPASS|UNRESOLVED): \S+/\S+$", test), test
@@ -628,9 +652,9 @@ def calls_of(name, action):
     return [(a, k) for n, a, k in recorded(name)[2] if n == action]
 
 
-def only_run(mark):
-    """The one r.Run of glibc's setup() that holds MARK."""
-    found = [t for _, t in runs("glibc") if mark in t]
+def only_run(mark, name="glibc"):
+    """The one r.Run of NAME's setup() that holds MARK."""
+    found = [t for _, t in runs(name) if mark in t]
     assert len(found) == 1, mark
     return found[0]
 
@@ -806,3 +830,273 @@ def test_glibc_soname_provides_are_checked_against_the_built_libraries():
     assert "D=%(destdir)s" in t and "|| exit 1" in t
     for soname, versions in cls.soname_versions.items():
         assert "%s:%s\\n" % (soname, versions) in t.replace("\n", "\\n")
+
+
+# ---- gcc (task 13.3) ----
+
+def gcc_step(mark):
+    return only_run(mark, "gcc")
+
+
+def test_gcc_is_configured_out_of_tree_for_c_cxx_and_bootstrap():
+    assert not calls_of("gcc", "Configure")
+    conf = gcc_step("../configure") + " "
+    assert conf.startswith("mkdir build && cd build && ")
+    for flag in ("--build=aarch64-unknown-linux-gnu ",
+                 "--host=aarch64-unknown-linux-gnu ",
+                 "--target=aarch64-unknown-linux-gnu ", "--enable-bootstrap ",
+                 "--enable-languages=c,c++,lto ", "--enable-shared ",
+                 "--enable-threads=posix ", "--enable-checking=release ",
+                 "--with-system-zlib ", "--enable-__cxa_atexit ",
+                 "--disable-libunwind-exceptions ",
+                 "--enable-gnu-unique-object ", "--enable-linker-build-id ",
+                 "--with-gcc-major-version-only ", "--enable-initfini-array ",
+                 "--disable-multilib ", "--without-isl ", "--without-zstd ",
+                 "--disable-nls "):
+        assert flag in conf, flag
+    for flag in ("--disable-bootstrap", "--enable-default-pie",
+                 "--with-build-config", "stage1-checking"):
+        assert flag not in conf, flag
+
+
+def test_gcc_bootstraps_and_asserts_the_comparison():
+    make = calls_of("gcc", "Make")
+    assert len(make) == 1 and make[0][1]["dir"] == "build"
+    args = make[0][0][0]
+    assert re.search(r"-j\d+ .*\bbootstrap > \.\./bootstrap\.log 2>&1 \|\| "
+                     r"\{ tail [^;]*; false; \}$", args), args
+    assert "profiledbootstrap" not in args and "BOOT_CFLAGS" not in args
+    check = gcc_step("Comparison successful")
+    steps = [s.strip() for s in check.split("&&")]
+    assert 'grep "Comparing stages 2 and 3" ../bootstrap.log' in steps
+    assert 'grep "Comparison successful[.]" ../bootstrap.log' in steps
+    assert '! grep "Bootstrap comparison failure" ../bootstrap.log' in steps
+    assert "||" not in check
+    code = code_of(load("gcc"))
+    assert "compare_exclusions" not in code and "do-compare" not in code
+
+
+def test_gcc_stops_when_a_toolchain_capsule_is_in_the_chroot():
+    step = gcc_step("toolchain capsule is in the chroot")
+    assert step.startswith("conary query glibc:lib && ")
+    for name in ("glibc:rpm", "glibc-common", "glibc-devel",
+                 "glibc-minimal-langpack", "binutils:rpm", "gmp:rpm",
+                 "mpfr:rpm", "libmpc:rpm", "kernel-headers:rpm"):
+        assert " %s" % name in step, name
+    assert "exit 1" in step
+
+
+def test_gcc_is_built_by_the_capsule_gcc_never_by_itself(tmp_path):
+    # the step is run as the cook runs it, with a conary that knows the
+    # installed components
+    fake = tmp_path / "conary"
+    fake.write_text('#!/bin/sh\ngrep -qx "$2" "%s"\n' % (tmp_path / "db"))
+    fake.chmod(0o755)
+    env = dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]))
+    step = gcc_step("conary query gcc:runtime")
+    for installed, ok in (("gcc:rpm\n", True),
+                          ("gcc:rpm\ngcc:runtime\n", False),
+                          ("gcc:runtime\n", False)):
+        (tmp_path / "db").write_text(installed)
+        done = subprocess.run(["sh", "-ec", step], env=env,
+                              capture_output=True, text=True)
+        assert (done.returncode == 0) == ok, installed
+
+
+def test_gcc_bounds_the_testsuite_and_requires_a_minimum_of_passes():
+    step = gcc_step("check-gcc")
+    limits = [int(x) for x in re.findall(r"timeout (\d+) make -k", step)]
+    assert len(limits) == 2 and sum(limits) <= 2400
+    assert "RUNTESTFLAGS=execute.exp" in step and "dg.exp=eh/*" in step
+    # a timeout or a failed make ends the step, before the results are read
+    assert re.search(r"\{ tail [^;]*testsuite\.log; false; \}; \} && "
+                     r"sh \.\./check-results\.sh ", step)
+    floors = dict(re.findall(r"\b(gcc|g\+\+):(\d+)\b", step))
+    assert int(floors["gcc"]) >= 10000 and int(floors["g++"]) >= 500
+    assert '[ "$n" -ge ${s#*:} ] || { ' in step and "exit 1; }; done" in step
+
+
+def test_gcc_check_results_is_the_file_of_binutils():
+    def read(name):
+        with open(os.path.join(HERE, "recipes", name, "check-results.sh")) as f:
+            return f.read()
+    assert read("gcc") == read("binutils")
+
+
+def test_gcc_strips_libexec_and_keeps_its_private_directory():
+    _, macros, calls = recorded("gcc")
+    # the absent eu-strip would be skipped without an error
+    assert macros.strip == "strip -g"
+    strip = gcc_step("-exec strip")
+    assert "%(destdir)s%(libexecdir)s/gcc " in strip
+    assert "-exec strip -g {} +" in strip
+    fix = calls_of("gcc", "FixupMultilibPaths")
+    assert fix == [((), {"exceptions": "%(prefix)s/lib/gcc/"})]
+
+
+def component_of(path):
+    """The component the recipe's ComponentSpec calls give PATH, first match;
+    a filter ending in / is a directory, others are anchored, as Conary's."""
+    dirs = {"libdir": "/usr/lib64", "prefix": "/usr", "gccmajor": "16",
+            "includedir": "/usr/include", "bindir": "/usr/bin",
+            "libexecdir": "/usr/libexec"}
+    for args, _ in calls_of("gcc", "ComponentSpec"):
+        for rx in args[1:]:
+            rx = rx % dirs
+            if re.match(rx + ("" if rx.endswith("/") else "$"), path):
+                return args[0]
+    return None
+
+
+G = "/usr/lib/gcc/aarch64-unknown-linux-gnu/16"
+
+
+@pytest.mark.parametrize("component, path", [
+    ("lib", "/usr/lib64/libgcc_s.so.1"),
+    ("lib", "/usr/lib64/libstdc++.so.6"),
+    ("lib", "/usr/lib64/libstdc++.so.6.0.35"),
+    ("lib", "/usr/lib64/libasan.so.8.0.0"),
+    ("lib", "/usr/lib64/libubsan.so.1"),
+    ("lib", "/usr/lib64/libgomp.so.1.0.0"),
+    ("devellib", "/usr/lib64/libgcc_s.so"),
+    ("devellib", "/usr/lib64/libstdc++.so"),
+    ("devellib", "/usr/lib64/libstdc++.a"),
+    ("devellib", "/usr/lib64/libasan_preinit.o"),
+    ("devellib", "/usr/lib64/libgomp.spec"),
+    ("devellib", "/usr/lib64/libstdc++.modules.json"),
+    ("runtime", G + "/plugin/gtype.state"),
+    ("devel", G + "/plugin/include/tree.h"),
+    ("devellib", G + "/libgcc.a"),
+    ("runtime", G + "/crtbeginS.o"),
+    ("runtime", "/usr/bin/gcc"),
+    ("runtime", "/usr/libexec/gcc/aarch64-unknown-linux-gnu/16/cc1plus"),
+    ("runtime", "/usr/libexec/gcc/aarch64-unknown-linux-gnu/16/liblto_plugin.so"),
+    ("runtime", "/usr/lib/cpp"),
+    ("devel", G + "/include/stddef.h"),
+    ("devel", "/usr/include/c++/16/iostream"),
+])
+def test_gcc_components(component, path):
+    assert component_of(path) == component
+
+
+def test_gcc_runtime_requires_what_a_link_needs_and_lib_nothing():
+    got = calls_of("gcc", "Requires")
+    assert {a[1] for a, _ in got} == {"%(bindir)s/gcc"}
+    assert {a[0] for a, _ in got} == {
+        "gcc:devel", "gcc:devellib", "gcc:lib", "binutils:runtime",
+        "glibc:devel", "glibc:devellib", "kernel-headers:devel"}
+    assert component_of("/usr/bin/gcc") == "runtime"
+
+
+def test_gcc_links_cc_and_the_old_cpp_path():
+    links = {a for a, _ in calls_of("gcc", "Symlink")}
+    assert ("gcc", "%(bindir)s/cc") in links
+    assert ("../bin/cpp", "%(prefix)s/lib/cpp") in links
+
+
+def test_gcc_provides_the_rpm_names_without_a_fedora_version():
+    deps = {a[0] for a, _ in calls_of("gcc", "Provides")}
+    for name in ("gcc", "cpp", "libgcc", "libgomp", "libatomic", "libasan",
+                 "libubsan"):
+        assert "rpm: %s" % name in deps and "rpm: %s[aarch-64]" % name in deps
+    for so in ("libasan.so.8", "libubsan.so.1"):
+        assert "rpm: %s[64bit]" % so in deps
+    versions = class_of(load("gcc"))
+    for so, v in attr(versions, "soname_versions").items():
+        assert "rpm: %s[64bit]%s" % (so, "(%s)" % v if v else "") in deps
+    # conary's parser refuses a '+' in an rpm: name (the cook dies in the
+    # policy, after the bootstrap)
+    assert not [d for d in deps if "+" in d]
+    for so, first in (("libgcc_s.so.1", "GCC_"), ("libgomp.so.1", "GOACC_"),
+                      ("libatomic.so.1", "LIBATOMIC_")):
+        assert [d for d in deps if d.startswith("rpm: %s[64bit](%s" % (so, first))]
+    for d in deps:
+        assert d.startswith("rpm: ")
+        assert "fc45" not in d and "fc4" not in d, d
+        assert not re.search(r"-\d+\.\d+\.\d+", d), d
+
+
+def test_gcc_compares_the_provided_symbol_versions_with_readelf(tmp_path):
+    # the step is run as the cook runs it, with a readelf that prints the
+    # fake library it is given
+    versions = attr(class_of(load("gcc")), "soname_versions")
+    libdir = tmp_path / "dest" / "usr" / "lib64"
+    libdir.mkdir(parents=True)
+    fake = tmp_path / "bin" / "readelf"
+    fake.parent.mkdir()
+    fake.write_text('#!/bin/sh\ncat "$2"\n')
+    fake.chmod(0o755)
+    step = (gcc_step("readelf -V")
+            .replace("%(destdir)s", str(tmp_path / "dest"))
+            .replace("%(libdir)s", "/usr/lib64"))
+    env = dict(os.environ,
+               PATH="%s:%s" % (fake.parent, os.environ["PATH"]))
+
+    def write(so, names):
+        (libdir / so).write_text("".join(
+            "  0x001c:   Rev: 1  Name: %s\n" % n for n in [so] + names))
+
+    def check():
+        return subprocess.run(["sh", "-ec", step], env=env,
+                              capture_output=True, text=True)
+
+    for so, want in versions.items():
+        write(so, want.split())
+    good = check()
+    assert good.returncode == 0, good.stdout + good.stderr
+    assert "provision of" not in good.stdout
+    # every library, not only the last of the loop
+    for so, want in versions.items():
+        write(so, want.split() + ["WRONG_1.0"])
+        wrong = check()
+        assert wrong.returncode != 0, so
+        assert "provision of %s says" % so in wrong.stdout
+        (libdir / so).unlink()
+        assert check().returncode != 0, so
+        write(so, want.split())
+
+
+def test_gcc_program_checks_use_the_installed_compiler_and_libraries():
+    _, _, calls = recorded("gcc")
+    install = [i for i, (n, _, _) in enumerate(calls) if n == "MakeInstall"]
+    step = gcc_step("hello-cc.out")
+    at = [i for i, t in runs("gcc") if t == step]
+    assert install[0] < at[0]
+    assert step.startswith("D=$(realpath %(destdir)s) && ")
+    assert "export LD_LIBRARY_PATH=$D%(libdir)s" in step
+    assert "G=$D%(bindir)s/gcc && X=$D%(bindir)s/g++" in step
+    for part in ("case $cc1 in $D%(libexecdir)s/gcc/*)",
+                 "case $cc1plus in $D%(libexecdir)s/gcc/*)",
+                 'grep -qx "$D%(includedir)s/c++/16" dirs.txt',
+                 '! grep -q "^%(includedir)s/c++" dirs.txt',
+                 "$G -v -o hello-c hello.c", "$X -v -o hello-cc hello.cc",
+                 "./hello-c && ./hello-cc > hello-cc.out",
+                 'grep -q " $D%(libdir)s/libstdc++[.]so[.]6" hello-cc.out',
+                 'grep -q " $D%(libdir)s/libgcc_s[.]so[.]1" hello-cc.out'):
+        assert part in step, part
+    # only the installed drivers, never the capsule gcc or g++ of the PATH
+    assert not re.search(r"(?<![$/\w-])(gcc|g\+\+) -", step)
+    assert "-static" not in step
+
+
+def test_gcc_hello_programs_throw_and_use_a_container():
+    with open(os.path.join(HERE, "recipes", "gcc", "hello.cc")) as f:
+        cc = f.read()
+    for part in ("<iostream>", "std::vector", "throw ", "catch (",
+                 "/proc/self/maps"):
+        assert part in cc, part
+
+
+def test_gcc_autodoc_exceptions_are_a_list():
+    # conary reads a tuple as (path regex, mode): the cook then dies in the
+    # policy, after the whole bootstrap
+    (_, kwargs), = calls_of("gcc", "AutoDoc")
+    assert isinstance(kwargs["exceptions"], list)
+    # everything below the top of the tree, the build directory included
+    assert "/[^/]+/.*" in kwargs["exceptions"]
+
+
+def test_gcc_ships_the_licence_texts():
+    (args, _), = calls_of("gcc", "Doc")
+    assert set(args) == {"COPYING3", "COPYING.RUNTIME", "COPYING.LIB",
+                         "COPYING3.LIB"}

@@ -24,6 +24,9 @@ component, a source build has not.  Input is the output of
   source_state.py refuse-capsule-recipe RECIPE     -> exit 1 on a capsule recipe class
   source_state.py buildreq-labels FILE             -> N TAB label of the chroot's troves
   source_state.py installing-blocks FILE           -> the installing N of M: blocks only
+  source_state.py refuse-toolchain-capsules FILE   -> exit 1 when the trove list (of a
+                                                      root or of installing blocks)
+                                                      holds a toolchain capsule
   source_state.py compare-files CAPSULE-LS SOURCE-LS -> missing:/extra: lines and
                                                       counts; exit 1 if a capsule
                                                       file is missing
@@ -170,6 +173,44 @@ def buildreq_labels(text):
         if m and not raw.lstrip().startswith("Erase"):
             counts[m.group("label")] = counts.get(m.group("label"), 0) + 1
     return counts
+
+
+# the toolchain names that must come from source (docs/build-roots.md, "Deny
+# set for the 14.1 check"), after removing the component
+TOOLCHAIN_RE = re.compile(
+    r"^(binutils|cpp|gcc|gcc-c\+\+|glibc|libasan|libatomic|libgcc|libgomp|"
+    r"libmpc|libstdc\+\+|libubsan|libxcrypt|gmp|mpfr|kernel-headers)(-.*)?\Z")
+# name[:component]=[/]label/version, as conary query and the installing blocks
+# print a trove
+LISTED_RE = re.compile(r"^(?P<name>[A-Za-z0-9_.+-]+)(?::[a-z-]+)*="
+                       r"/?(?P<label>[^/\s=\[]+@[^/\s=\[]+)/")
+
+
+def check_toolchain_troves(text):
+    """[(name, label)] of the troves listed in TEXT.  ValueError when a
+    toolchain name comes from a localhost@bootstrap: label (a Fedora capsule),
+    when no toolchain trove of localhost@warren:1-stage1 is listed or no trove
+    at all (a check that sees nothing proves nothing), or when a trove line
+    cannot be read.  An Erase line is no installed trove."""
+    troves = []
+    for raw in text.splitlines():
+        words = raw.split()
+        if not words or "=" not in words[0]:
+            continue
+        m = LISTED_RE.match(raw.strip())
+        if not m:
+            raise ValueError("cannot parse the trove line %r" % raw)
+        troves.append((m.group("name"), m.group("label")))
+    if not troves:
+        raise ValueError("no trove is listed; cannot check for a capsule")
+    toolchain = [t for t in troves if TOOLCHAIN_RE.match(t[0])]
+    bad = sorted({"%s=%s" % t for t in toolchain
+                  if t[1].startswith("localhost@bootstrap:")})
+    if bad:
+        raise ValueError("toolchain capsules: %s" % ", ".join(bad))
+    if not any(label == STAGE1 for _, label in toolchain):
+        raise ValueError("no toolchain trove of %s is listed" % STAGE1)
+    return troves
 
 
 def ls_files(text):
@@ -382,6 +423,10 @@ def _main(argv):
     if cmd == "installing-blocks" and len(argv) == 2:
         for raw, _ in installing_lines(_read(argv[1])):
             print(raw)
+        return 0
+    if cmd == "refuse-toolchain-capsules" and len(argv) == 2:
+        troves = check_toolchain_troves(_read(argv[1]))
+        print("no toolchain capsule among %d troves" % len(troves))
         return 0
     if cmd == "compare-files" and len(argv) == 3:
         cap, src = _read(argv[1]), _read(argv[2])
