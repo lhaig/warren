@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from recipe_ast import (attr, check_stage2_requirements,
+from recipe_ast import (REBUILT, attr, check_stage2_requirements,
                         checksum_before_extraction, class_of, code_of,
                         logs_the_toolchain, recorded_setup, source_urls)
 
@@ -140,9 +140,8 @@ PINNED = {
 }
 NAMES = list(PINNED)
 NEW = ["tcl", "expect", "dejagnu", "binutils"]
-# rebuilt by stage 2 (kernel-headers has its own test file).  The others are
-# build tools of 1-stage1 and keep the capsule names they were built with
-REBUILT = ["m4", "gmp", "mpfr", "libmpc", "binutils", "glibc", "gcc"]
+# REBUILT is what stage 2 rebuilds.  The others are build tools of 1-stage1
+# and keep the capsule names they were built with
 
 # Where a package differs from the libraries (m4, gmp, mpfr, libmpc):
 #   fedora   dist-git commit of the Fedora patches and (file, SHA-256, -p level)
@@ -152,8 +151,15 @@ REBUILT = ["m4", "gmp", "mpfr", "libmpc", "binutils", "glibc", "gcc"]
 #            not `make check` (and what it runs before the install)
 #   static   True when the package has no --disable-static
 FEDORA = "https://src.fedoraproject.org/rpms/%s/raw/%%(fedora_commit)s/f/%s"
+# the seven stage 2 compiles add check-branch-protection.sh (task 16.1); gmp
+# also its local patch
+BP = "check-branch-protection.sh"
+EXCEPTIONS = "branch-protection-exceptions.txt"
 PROFILE = {
-    "m4": {"static": True},
+    "m4": {"local": [BP], "static": True},
+    "gmp": {"local": [BP, "gmp-arm64-bti.patch"]},
+    "mpfr": {"local": [BP]},
+    "libmpc": {"local": [BP]},
     "tcl": {
         "fedora": ("b13f131fc6fab5080e47bf50e4b488580b21d36a", [
             ("tcl-9.0.2-autopath.patch",
@@ -173,7 +179,8 @@ PROFILE = {
              "533c6165fd6c4f37e6d8b08f2b0fcc6c3213f48f4090399337f7b7f3c8d7f04f", 1)]),
         "check": "check-DEJAGNU RUNTESTFLAGS=", "static": True},
     "binutils": {
-        "local": ["check-results.sh", "expected-fail.txt", "hello.c", "hello.s"],
+        "local": [BP, "check-results.sh", "expected-fail.txt", "hello.c",
+                  "hello.s"],
         "check": "check-gas check-ld check-binutils", "static": True},
     # bison has no --disable-static: liby.a is a static-only library, which
     # Fedora ships too (bison-devel)
@@ -182,12 +189,12 @@ PROFILE = {
     # binutils of stage 1, so there is no bare 'binutils' capsule; make
     # install takes install_root, not DESTDIR
     "glibc": {
-        "local": ["check-results.sh", "expected-fail.txt", "version.c"],
+        "local": [BP, "check-results.sh", "expected-fail.txt", "version.c"],
         "check": "make -k", "static": True, "max_expected": 60},
     # gcc's static libraries are those of -devel
     "gcc": {
-        "local": ["check-results.sh", "expected-fail.txt", "hello.c",
-                  "hello.cc"],
+        "local": [EXCEPTIONS, BP, "check-results.sh", "expected-fail.txt",
+                  "hello.c", "hello.cc"],
         "check": "check-gcc", "static": True},
 }
 
@@ -241,7 +248,9 @@ def test_source_is_the_upstream_tarball(name):
     # the sources are computed (a loop over the patches): run setup() against
     # a recorder and read the r.addSource calls, macros expanded
     _, macros, calls = recorded(name)
-    got = [macros.format(a[0]) for n, a, _ in calls if n == "addSource"]
+    # %(version)s is Conary's own macro, which the recorder does not set
+    got = [macros.format(a[0]).replace("%(version)s", PINNED[name][0])
+           for n, a, _ in calls if n == "addSource"]
     assert got == expected_sources(name)
 
 
@@ -1154,3 +1163,213 @@ def test_gcc_ships_the_licence_texts():
     (args, _), = calls_of("gcc", "Doc")
     assert set(args) == {"COPYING3", "COPYING.RUNTIME", "COPYING.LIB",
                          "COPYING3.LIB"}
+
+
+# ---- branch protection: BTI, PAC and GCS (task 16.1) ----
+
+def step_index(name, mark):
+    found = [i for i, (n, a, _) in enumerate(recorded(name)[2])
+             if n == "Run" and mark in a[0] and "sha256sum" not in a[0]]
+    assert len(found) == 1, mark
+    return found[0]
+
+
+def actions(name, action):
+    return [i for i, (n, _, _) in enumerate(recorded(name)[2]) if n == action]
+
+
+@pytest.mark.parametrize("name", REBUILT)
+def test_every_installed_elf_file_is_checked_for_bti_pac_and_gcs(name):
+    at = step_index(name, "check-branch-protection.sh %(destdir)s")
+    # after the last step that adds or removes a file of the destdir
+    assert at > max(actions(name, "MakeInstall") + actions(name, "Remove"))
+    step = recorded(name)[2][at][1][0]
+    # nothing after the script hides its exit status: a failure may only add
+    # what names the unmarked inputs, and still ends the step
+    assert re.fullmatch(r"sh check-branch-protection\.sh %\(destdir\)s"
+                        r"( branch-protection-exceptions\.txt)?"
+                        r"( \|\| \{ find [^;|]*; false; \})?", step)
+
+
+def run_step(tmp_path, step, tools, **macros):
+    """The r.Run step STEP as the cook runs it, in TMP_PATH, with the fake
+    TOOLS (name -> sh body) first on PATH and the macros replaced."""
+    for k, v in macros.items():
+        step = step.replace("%%(%s)s" % k, str(v))
+    bin = tmp_path / "bin"
+    bin.mkdir(exist_ok=True)
+    for tool, body in tools.items():
+        (bin / tool).write_text("#!/bin/sh\n%s\n" % body)
+        (bin / tool).chmod(0o755)
+    return subprocess.run(
+        ["sh", "-ec", step], cwd=tmp_path, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, timeout=60,
+        env=dict(os.environ, PATH="%s:%s" % (bin, os.environ["PATH"])))
+
+
+def test_gcc_target_libraries_and_programs_default_to_branch_protection():
+    conf = gcc_step("../configure").split()
+    assert "--enable-standard-branch-protection" in conf
+    # and no flag that would force the marking on unmarked code
+    for name in REBUILT:
+        assert "force-bti" not in code_of(load(name))
+        assert "-z,gcs=always" not in code_of(load(name))
+
+
+def test_gcc_checks_the_objects_every_link_takes_in():
+    step = gcc_step("--objects %(destdir)s")
+    d = "%(destdir)s%(prefix)s/lib/gcc/*/*/"
+    assert step == "sh check-branch-protection.sh --objects " + " ".join(
+        d + f for f in ("libgcc.a", "libgcc_eh.a", "crtbegin*.o",
+                        "crtend*.o", "crtfastmath.o"))
+    assert step_index("gcc", "--objects %(destdir)s") > max(
+        actions("gcc", "MakeInstall") + actions("gcc", "Remove"))
+
+
+def test_gcc_checks_the_marking_of_programs_the_installed_compiler_links():
+    step = gcc_step("hello-cc.out")
+    # linked without any -mbranch-protection option, then checked
+    assert "-mbranch-protection" not in step
+    assert ("mkdir hello-marks && cp hello-c hello-cc hello-marks/ && "
+            "sh check-branch-protection.sh hello-marks") in step
+    assert step.index("-o hello-cc hello.cc") < step.index("mkdir hello-marks")
+
+
+BTI_YES = "checking if toolchain is enabled to support BTI... yes"
+GCS_YES = "checking if toolchain is enabled to support GCS... yes"
+
+
+@pytest.mark.parametrize("said, status, ok", [
+    ([BTI_YES, GCS_YES], 0, True),
+    ([BTI_YES.replace("yes", "no"), GCS_YES], 0, False),
+    ([BTI_YES, GCS_YES.replace("yes", "no")], 0, False),
+    ([BTI_YES], 0, False),
+    ([BTI_YES, GCS_YES], 1, False)],
+    ids=["yes", "no-bti", "no-gcs", "not-asked", "configure-failed"])
+def test_glibc_fails_unless_configure_finds_bti_and_gcs(tmp_path, said, status,
+                                                        ok):
+    configure = tmp_path / "configure"
+    configure.write_text("#!/bin/sh\n%s\nexit %d\n" % (
+        "\n".join("echo '%s'" % l for l in said), status))
+    configure.chmod(0o755)
+    (tmp_path / "config.log").write_text("the config log\n")
+    r = run_step(tmp_path, glibc_configure_step(), {},
+                 includedir="/usr/include")
+    assert (r.returncode == 0) == ok, r.stdout + r.stderr
+    # configure's output is in the build log either way
+    assert BTI_YES[:40] in r.stdout
+
+
+def glibc_configure_step():
+    return only_run("../configure", "glibc")
+
+
+ARM64_FEATURES = ["__ARM_FEATURE_BTI_DEFAULT 1", "__ARM_FEATURE_PAC_DEFAULT 1",
+                  "__ARM_FEATURE_GCS_DEFAULT 1", "__ELF__ 1"]
+
+
+def gmp_features(tmp_path, predefined):
+    (tmp_path / "Makefile").write_text("CC = x\nCFLAGS = -O2 -pipe\n")
+    (tmp_path / "config.m4").write_text("include_mpn(<arm64/arm64-defs.m4>)\n")
+    fake = 'echo "$*" >> gcc.args\n' + "".join(
+        "echo '#define %s'\n" % d for d in predefined)
+    return run_step(tmp_path, only_run("arm64-features.m4", "gmp"),
+                    {"gcc": fake})
+
+
+def test_gmp_defines_the_features_of_the_compiler_before_config_m4(tmp_path):
+    r = gmp_features(tmp_path, ARM64_FEATURES)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = (tmp_path / "config.m4").read_text().splitlines()
+    # before the include: after it, arm64-defs.m4 has already decided
+    assert sorted(lines[:4]) == [
+        "define(ARM64_ELF, 1)dnl", "define(ARM64_FEATURE_BTI_DEFAULT, 1)dnl",
+        "define(ARM64_FEATURE_GCS_DEFAULT, 1)dnl",
+        "define(ARM64_FEATURE_PAC_DEFAULT, 1)dnl"]
+    assert lines[4:] == ["include_mpn(<arm64/arm64-defs.m4>)"]
+    # asked of the compiler with the CFLAGS the build uses
+    assert "-O2 -pipe -dM -E" in (tmp_path / "gcc.args").read_text()
+
+
+@pytest.mark.parametrize("lacking", range(4), ids=["bti", "pac", "gcs", "elf"])
+def test_gmp_fails_when_the_compiler_lacks_a_feature(tmp_path, lacking):
+    have = [d for i, d in enumerate(ARM64_FEATURES) if i != lacking]
+    r = gmp_features(tmp_path, have)
+    assert r.returncode != 0, r.stdout
+    assert (tmp_path / "config.m4").read_text().count("define(") == 0
+
+
+def test_gmp_patches_and_defines_before_it_builds():
+    _, _, calls = recorded("gmp")
+    runs_ = runs("gmp")
+    extract = [i for i, t in runs_ if t.startswith("tar -x")][0]
+    patch = [i for i, t in runs_ if t == "patch -p1 -i gmp-arm64-bti.patch"]
+    conf = actions("gmp", "Configure")[0]
+    make = actions("gmp", "Make")[0]
+    assert len(patch) == 1 and extract < patch[0] < conf
+    assert conf < step_index("gmp", "arm64-features.m4") < make
+    assert make < step_index("gmp", "no landing pad") < actions("gmp", "MakeInstall")[0]
+    assert "patch" in attr(class_of(load("gmp")), "buildRequires")
+
+
+def test_gmp_patch_records_its_origin_and_licence_and_sets_the_gcs_bit():
+    with open(os.path.join(HERE, "recipes", "gmp", "gmp-arm64-bti.patch")) as f:
+        text = f.read()
+    header = text[:text.index("\n--- a/")]
+    for part in ("Bill Roberts", "gmp-devel-arm64-pac-bti.patch",
+                 "31c0c024883dd7f4bc3d86281be802993a131ef0",
+                 "fedb2a9b3aa7ec2f1c2b6c579393b529bffe009d41bf68a41e990710c4333da1",
+                 "LGPL version 3 or later", "GNU GPL\nversion 2 or later"):
+        assert part in header, part
+    changed = re.findall(r"(?m)^\+\+\+ b/(\S+)", text)
+    assert changed == ["mpn/arm64/arm64-defs.m4", "mpn/arm64/divrem_1.asm"]
+    assert "ARM64_FEATURE_GCS_DEFAULT, `1'" in text
+    assert "indir(`GNU_PROPERTY_AARCH64_GCS'));" in text
+
+
+def objdump_of(*entries):
+    """What objdump -d --no-show-raw-insn says of an object with those
+    (function, first instruction) pairs."""
+    return "".join("printf '%%s\\n' '' '0000000000000000 <%s>:' "
+                   "'   0:\t%s' '   4:\tret'\n" % e for e in entries)
+
+
+@pytest.mark.parametrize("entries, ok", [
+    ([("__gmpn_add_n", "bti\tc")], True),
+    ([("__gmpn_divrem_1", "paciasp")], True),
+    ([("__gmpn_add_nc", "bti\tc"), ("__gmpn_add_n", "mov\tx4, xzr")], False),
+    ([("__gmpn_add_n", "bti\tj")], False),
+    ([], False)], ids=["bti-c", "paciasp", "second-without", "bti-j", "empty"])
+def test_gmp_fails_unless_every_assembly_entry_has_a_landing_pad(tmp_path,
+                                                                 entries, ok):
+    (tmp_path / "mpn" / ".libs").mkdir(parents=True)
+    (tmp_path / "mpn" / "add_n.asm").write_text("x\n")
+    (tmp_path / "mpn" / ".libs" / "add_n.o").write_text("x\n")
+    r = run_step(tmp_path, only_run("no landing pad", "gmp"),
+                 {"objdump": objdump_of(*entries) or ":"})
+    assert (r.returncode == 0) == ok, r.stdout + r.stderr
+
+
+def test_gmp_landing_pad_check_fails_without_assembly_objects(tmp_path):
+    (tmp_path / "mpn").mkdir()
+    r = run_step(tmp_path, only_run("no landing pad", "gmp"),
+                 {"objdump": "exit 1"})
+    assert r.returncode != 0
+
+
+def test_gcc_names_exactly_the_two_unmarked_libraries_with_their_reason():
+    step = recorded("gcc")[2][step_index("gcc", "sh check-branch-protection.sh "
+                                                "%(destdir)s")][1][0]
+    assert step.startswith(
+        "sh check-branch-protection.sh %(destdir)s " + EXCEPTIONS + " || { ")
+    with open(os.path.join(HERE, "recipes", "gcc", EXCEPTIONS)) as f:
+        rows = [l.split("\t") for l in f.read().splitlines()
+                if l and not l.startswith("#")]
+    assert [(p, m) for p, m, _ in rows] == [
+        ("/usr/lib64/libhwasan.so.0.0.0", "BTI PAC GCS"),
+        ("/usr/lib64/libitm.so.1.0.0", "GCS")]
+    assert "hwasan_setjmp_x86_64.o" in rows[0][2] and "sjlj.S" in rows[1][2]
+    # and no other recipe needs one
+    for name in REBUILT:
+        if name != "gcc":
+            assert EXCEPTIONS not in code_of(load(name))

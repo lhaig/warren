@@ -498,6 +498,9 @@ BINARIES = "mpfr=4.2.2-1-1\n  mpfr:lib=4.2.2-1-1\n"
 def frozen(tmp_path, **kw):
     kw.setdefault("state", "commit")
     kw.setdefault("binaries", BINARIES)
+    # a named rebuild is checked for a clean build root, as stage 2 is
+    if kw.get("STAGE1_REBUILD"):
+        kw.setdefault("info", STAGE_INFO["2"])
     return stage_run(tmp_path, kw.pop("stage", "1"), "gmp\nmpfr\n",
                      recipes=("gmp", "mpfr"), **kw)
 
@@ -506,7 +509,7 @@ def test_stage_one_refuses_a_changed_recipe_of_a_package_with_a_binary(tmp_path)
     p, log = frozen(tmp_path)
     assert p.returncode == 1
     assert "frozen" in p.stderr and "mpfr" in p.stderr
-    assert "308a258" in p.stderr and "STAGE1_REBUILD=1" in p.stderr
+    assert "308a258" in p.stderr and "STAGE1_REBUILD=NAME" in p.stderr
     # refused before anything: gmp, listed first and without a binary, is not
     # built or committed either
     for later in ("rmake_start", "rmake build", "rmake commit",
@@ -515,7 +518,7 @@ def test_stage_one_refuses_a_changed_recipe_of_a_package_with_a_binary(tmp_path)
 
 
 @pytest.mark.parametrize("kw", [
-    {"STAGE1_REBUILD": "1"},
+    {"STAGE1_REBUILD": "mpfr"},
     {"state": "unchanged"},
     {"binaries": ""},
     # a capsule is no build of this recipe
@@ -539,3 +542,64 @@ def test_stage_one_freeze_stops_when_the_label_cannot_be_read(tmp_path):
     assert p.returncode == 1
     assert "cannot read gmp" in p.stderr
     assert "rmake_start" not in log and "commit-source commit" not in log
+
+
+# ---- STAGE1_REBUILD=NAME: one package, and nothing else (task 16.1) ----
+
+@pytest.mark.parametrize("state", ["commit", "unchanged"])
+def test_stage_one_rebuild_processes_only_the_named_package(tmp_path, state):
+    # gmp is listed first, has no binary and its recipe differs too: it is left
+    # alone, not dry-run, committed or built
+    p, log = frozen(tmp_path, STAGE1_REBUILD="mpfr", state=state)
+    assert p.returncode == 0, p.stderr
+    assert "rmake build --no-watch mpfr=localhost@warren:1-stage1\n" in log
+    for word in ("recipe-state gmp", "decision gmp", "gmp.recipe",
+                 "commit-source commit gmp", "gmp=localhost", "rq gmp "):
+        assert word not in log, word
+    assert log.count("rmake commit") == 1
+    assert ("commit-source commit mpfr" in log) == (state == "commit")
+
+
+@pytest.mark.parametrize("kw, word", [
+    ({"STAGE1_REBUILD": "1"}, "takes a package name"),
+    ({"STAGE1_REBUILD": "libfoo"}, "not listed in toolchain-stage1.txt"),
+    ({"STAGE1_REBUILD": "mpfr", "DRY_RUN_ONLY": "gmp"}, "another package"),
+    ({"STAGE1_REBUILD": "mpfr", "stage": "2"}, "only with STAGE=1")],
+    ids=["old-switch", "unknown-name", "other-dry-run", "stage2"])
+def test_stage_one_rebuild_refusals_start_nothing(tmp_path, kw, word):
+    p, log = frozen(tmp_path, **kw)
+    assert p.returncode == 1, p.stdout
+    assert word in p.stderr
+    assert log == ""
+
+
+def test_stage_one_rebuild_is_refused_without_a_stage(tmp_path):
+    r = run(tmp_path, str(tmp_path), REPO_MODE="hosted", STAGE1_REBUILD="gcc")
+    assert r.returncode == 1 and "only with STAGE=1" in r.stderr
+    assert not (tmp_path / "calls").exists()
+
+
+def test_stage_one_rebuild_accepts_a_dry_run_of_the_same_package(tmp_path):
+    p, log = frozen(tmp_path, STAGE1_REBUILD="mpfr", DRY_RUN_ONLY="mpfr")
+    assert p.returncode == 0, p.stderr
+    assert "rmake build --no-watch mpfr.recipe" in log
+    assert "commit-source commit" not in log and "rmake commit" not in log
+    # the build root is checked, and printed once
+    assert p.stdout.count("no toolchain capsule among") == 1
+    line = ("source: dry run installing:     gcc:runtime=localhost@warren:"
+            "1-stage1/16.2.0-1-1")
+    assert sum(l.startswith(line) for l in p.stdout.splitlines()) == 1
+
+
+@pytest.mark.parametrize("extra, state, stopped_before", [
+    ({"DRY_RUN_ONLY": "mpfr"}, "commit", "commit-source commit"),
+    ({}, "commit", "commit-source commit"),
+    ({}, "unchanged", "rmake commit")],
+    ids=["dry-run-only", "dry-run", "job"])
+def test_stage_one_rebuild_refuses_a_toolchain_capsule_in_the_build_root(
+        tmp_path, extra, state, stopped_before):
+    p, log = frozen(tmp_path, STAGE1_REBUILD="mpfr", state=state,
+                    info=CAPSULE_INFO, **extra)
+    assert p.returncode == 1, p.stdout
+    assert "toolchain capsules" in p.stderr
+    assert stopped_before not in log and "rmake commit" not in log

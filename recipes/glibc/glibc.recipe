@@ -62,6 +62,8 @@ class Glibc(CPackageRecipe):
     # the files of this recipe's directory: committed with the recipe, pinned
     # here so that a change of one is a change of the recipe
     local_sha256 = {
+        'check-branch-protection.sh':
+            'd6b609a8dd68d334abe6e86c2d7a2a6622cc5b96ad154ab3e3eee12d6060883d',
         'check-results.sh':
             '4ff087deb78f1cf4b3e6890d6f18ad16bcca696d006e9aed11d119a9e2fdd6e1',
         'expected-fail.txt':
@@ -179,7 +181,15 @@ class Glibc(CPackageRecipe):
               "CFLAGS='-O2 -g -mbranch-protection=standard "
               '-fasynchronous-unwind-tables -fstack-clash-protection '
               "-fno-omit-frame-pointer -mno-omit-leaf-frame-pointer' "
-              '|| { cat config.log; false; }; }')
+              '> ../configure.out 2>&1 '
+              '|| { cat ../configure.out; cat config.log; false; }; } && '
+              'cat ../configure.out && '
+              # the toolchain must carry BTI and GCS: its libgcc.a and crt
+              # files are linked into the loader and libc.so.6
+              'for f in BTI GCS; do grep -qxF '
+              '"checking if toolchain is enabled to support $f... yes" '
+              '../configure.out || '
+              '{ echo "the toolchain does not support $f"; exit 1; }; done')
         r.Make('-j8', dir='build',
                preMake='env LDFLAGS.so=-Wl,--hash-style=both '
                        'LDFLAGS-rtld=-Wl,--hash-style=both')
@@ -232,6 +242,9 @@ class Glibc(CPackageRecipe):
               'grep -q " $L/libc.so.6$" version.out && '
               'grep -q " $LD$" version.out && '
               '! grep -Eq " /(usr/)?lib(64)?/(libc[.]so|ld-linux)" version.out')
+        # every program and shared library installed here is marked BTI, PAC
+        # and GCS (the cook fails otherwise)
+        r.Run('sh check-branch-protection.sh %(destdir)s')
         # the symbol versions of the rpm: provisions are those of the files
         r.Run('D=%(destdir)s && printf \'%(sonames)s\' | '
               'while IFS=: read -r so want; do '

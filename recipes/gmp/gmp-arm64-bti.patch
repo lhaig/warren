@@ -1,0 +1,195 @@
+Warren: AArch64 BTI, PAC and GCS support for the mpn/arm64 assembly of
+gmp 6.3.0.  Applied with patch -p1 by gmp.recipe.
+
+Origin: "aarch64: support PAC and BTI" by Bill Roberts <bill.roberts@arm.com>
+(Arm, proposed upstream), as carried by Fedora in
+gmp-devel-arm64-pac-bti.patch (src.fedoraproject.org rpms/gmp, branch f45,
+dist-git commit 31c0c024883dd7f4bc3d86281be802993a131ef0; SHA-256 of that
+file fedb2a9b3aa7ec2f1c2b6c579393b529bffe009d41bf68a41e990710c4333da1).
+
+Taken: only the hunks of mpn/arm64/arm64-defs.m4 and mpn/arm64/divrem_1.asm.
+Left out: acinclude.m4, configure.ac, mpn/Makeasm.am and tests/, which need
+autoreconf (no autoconf on a capsule label).  The three macros configure.ac
+would define (ARM64_FEATURE_BTI_DEFAULT, ARM64_FEATURE_PAC_DEFAULT,
+ARM64_ELF) come from gmp.recipe, which puts them in front of config.m4.
+Added by Warren: the GCS bit of the property note, from a fourth macro,
+ARM64_FEATURE_GCS_DEFAULT.
+
+Licence: that of the files it changes, GNU LGPL version 3 or later or GNU GPL
+version 2 or later (dual), Copyright Free Software Foundation, Inc.
+
+--- a/mpn/arm64/arm64-defs.m4
++++ b/mpn/arm64/arm64-defs.m4
+@@ -36,6 +36,111 @@
+ 
+ changecom
+ 
++dnl use the hint instructions so they NOP on older machines.
++dnl Add comments so the assembly is notated with the instruction
++
++
++define(`PACIASP', `hint #25  /* paciasp */')
++define(`AUTIASP', `hint #29  /* autiasp */')
++define(`PACIBSP', `hint #27  /* pacibsp */')
++define(`AUTIBSP', `hint #31  /* autibsp */')
++
++dnl if BTI is enabled we want the SIGN_LR to be a valid
++dnl landing pad, we don't need VERIFY_LR and we need to
++dnl indicate the valid BTI support for gnu notes.
++
++
++ifelse(ARM64_FEATURE_BTI_DEFAULT, `1',
++  `define(`BTI_C',   `hint #34  /* bti c */')
++   define(`SIGN_LR', `BTI_C')
++   define(`GNU_PROPERTY_AARCH64_BTI', `1')
++   define(`PAC_OR_BTI')', `
++   define(`BTI_C', `')
++   define(`GNU_PROPERTY_AARCH64_BTI', `0')'
++')
++
++dnl define instructions for PAC, which can use the A
++dnl or the B key. PAC instructions are also valid BTI
++dnl landing pads, so we re-define SIGN_LR if BTI is
++dnl enabled.
++
++
++ifelse(ARM64_FEATURE_PAC_DEFAULT, `1',
++    `define(`SIGN_LR', `PACIASP')
++     define(`VERIFY_LR', `AUTIASP')
++     define(`GNU_PROPERTY_AARCH64_POINTER_AUTH', `2')
++     define(`PAC_OR_BTI')',
++   ARM64_FEATURE_PAC_DEFAULT, `2',
++    `define(`SIGN_LR', `PACIBSP')
++     define(`VERIFY_LR', `AUTIBSP')
++     define(`GNU_PROPERTY_AARCH64_POINTER_AUTH', `2')
++     define(`PAC_OR_BTI')',
++    `ifdef(`SIGN_LR', , `define(`SIGN_LR', `')')
++     define(`VERIFY_LR', `')
++     define(`GNU_PROPERTY_AARCH64_POINTER_AUTH', `0')'
++')
++
++dnl Warren, not in the upstream patch: the Guarded Control Stack bit (4) of the
++dnl note.  Every arm64 routine this build assembles returns to the address its
++dnl bl left in x30, so it runs with a shadow stack.
++
++ifelse(ARM64_FEATURE_GCS_DEFAULT, `1',
++  `define(`GNU_PROPERTY_AARCH64_GCS', `4')
++   define(`PAC_OR_BTI')', `
++   define(`GNU_PROPERTY_AARCH64_GCS', `0')'
++')
++
++dnl NOTE OVERRIDES asm-defs.m4 definition for arch specific functionality
++dnl
++dnl Usage: PROLOGUE_cpu(GSYM_PREFIX`'foo[,param])
++dnl         EPILOGUE_cpu(GSYM_PREFIX`'foo)
++dnl
++dnl  These macros hold the CPU-specific parts of PROLOGUE and is called
++dnl  with the function name, with GSYM_PREFIX already prepended.
++dnl
++dnl  By default, it marks entry points with a bti c instruction unless
++dnl  the second argument is true and it marks it using SIGN_LR which expands
++dnl  to the proper paci instruction OR bti c instruction depending on
++dnl  compilation flags. In the case of an instruction that uses paci, this
++dnl  provides a one instruction advantage over having a bti c followed by
++dnl  a paci instruction.
++
++define(`PROLOGUE_cpu',
++m4_assert_numargs_range(1,2)
++`	TEXT
++	ALIGN(8)
++	GLOBL	`$1' GLOBL_ATTR
++	TYPE(`$1',`function')
++`$1'LABEL_SUFFIX
++	ifelse(`$2',`true',
++		`SIGN_LR',
++		`BTI_C')
++')
++
++dnl ADD_GNU_NOTES_IF_NEEDED
++dnl
++dnl Conditionally add into ELF assembly files the GNU notes indicating if
++dnl BTI or PAC is support. BTI is required by the linkers and loaders, however
++dnl PAC is a nice to have for auditing. Use readelf -n to display.
++
++
++define(`ADD_GNU_NOTES_IF_NEEDED', `
++  ifdef(`ARM64_ELF', `
++    ifdef(`PAC_OR_BTI', `
++      .pushsection .note.gnu.property, "a";
++      .balign 8;
++      .long 4;
++      .long 0x10;
++      .long 0x5;
++      .asciz "GNU";
++      .long 0xc0000000; /* GNU_PROPERTY_AARCH64_FEATURE_1_AND */
++      .long 4;
++      .long eval(indir(`GNU_PROPERTY_AARCH64_POINTER_AUTH') + indir(`GNU_PROPERTY_AARCH64_BTI') + indir(`GNU_PROPERTY_AARCH64_GCS'));
++      .long 0;
++      .popsection;
++    ')
++  ')
++')
+ 
+ dnl  LEA_HI(reg,gmp_symbol), LEA_LO(reg,gmp_symbol)
+ dnl
+@@ -50,4 +155,9 @@
+ define(`LEA_LO', `add	$1, $1, :lo12:$2')dnl
+ ')dnl
+ 
++dnl divert output to the following m4 file to shove the GNU Notes section into subsequent
++dnl files implicitly.
++divert(1)
++ADD_GNU_NOTES_IF_NEEDED
++
+ divert`'dnl
+--- a/mpn/arm64/divrem_1.asm
++++ b/mpn/arm64/divrem_1.asm
+@@ -65,7 +65,7 @@
+ 
+ ASM_START()
+ 
+-PROLOGUE(mpn_preinv_divrem_1)
++PROLOGUE(mpn_preinv_divrem_1, true)
+ 	cbz	n_arg, L(fz)
+ 	stp	x29, x30, [sp, #-80]!
+ 	mov	x29, sp
+@@ -85,7 +85,7 @@
+ 	b	L(uentry)
+ EPILOGUE()
+ 
+-PROLOGUE(mpn_divrem_1)
++PROLOGUE(mpn_divrem_1, true)
+ 	cbz	n_arg, L(fz)
+ 	stp	x29, x30, [sp, #-80]!
+ 	mov	x29, sp
+@@ -154,6 +154,7 @@
+ 	ldp	x21, x22, [sp, #32]
+ 	ldp	x23, x24, [sp, #48]
+ 	ldp	x29, x30, [sp], #80
++	VERIFY_LR
+ 	ret
+ 
+ L(ufx):	add	x2, x2, #1
+@@ -194,6 +195,7 @@
+ 	ldp	x21, x22, [sp, #32]
+ 	ldp	x23, x24, [sp, #48]
+ 	ldp	x29, x30, [sp], #80
++	VERIFY_LR
+ 	ret
+ 
+ L(nfx):	add	x2, x2, #1
+@@ -219,6 +221,7 @@
+ 	ldp	x21, x22, [sp, #32]
+ 	ldp	x23, x24, [sp, #48]
+ 	ldp	x29, x30, [sp], #80
++	VERIFY_LR
+ 	ret
+ 
+ C Block zero. We need this for the degenerated case of n = 0, fn != 0.
+@@ -227,5 +230,6 @@
+ 	sub	fn_arg, fn_arg, #1
+ 	cbnz	fn_arg, L(ztop)
+ L(zend):mov	x0, #0
++	VERIFY_LR
+ 	ret
+ EPILOGUE()

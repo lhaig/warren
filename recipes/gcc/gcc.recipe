@@ -19,10 +19,11 @@
 # that differ and why are listed in docs/build-notes.md.  make bootstrap (not
 # profiledbootstrap) builds the compiler three times with BOOT_CFLAGS at gcc's
 # default (-g -O2) and compares stage 2 with stage 3; the cook fails unless
-# the build log says the comparison succeeded.  Stage 1 (Warren commit
-# 308a258) was built by the fc45-devel capsules gcc and gcc-c++; this recipe
-# builds stage 2 with the stage-1 gcc of the same version and stops the cook if a capsule
-# compiler is installed.
+# the build log says the comparison succeeded.  The first stage-1 gcc
+# (Warren commit 308a258) was built by the fc45-devel capsules gcc and
+# gcc-c++.  Since then the recipe is built by the stage-1 gcc of the same
+# version, for stage 2 and for the rebuild on 1-stage1 with branch protection
+# (STAGE1_REBUILD=gcc), and stops the cook if a capsule compiler is installed.
 #
 # The chroot must hold one glibc, the source build of localhost@warren:
 # 1-stage1: glibc is named by component here, and the cook stops if a capsule
@@ -41,6 +42,15 @@
 # hello.c and hello.cc with the cc1, cc1plus, headers, libstdc++.so.6 and
 # libgcc_s.so.1 of %(destdir)s.
 #
+# Branch protection: --enable-standard-branch-protection makes BTI, return
+# address signing and GCS the AArch64 default, of the compiler and of the
+# target libraries and crt files it builds (without it none of them is marked,
+# and the linker drops the marking of everything they are linked into).  The
+# cook runs check-branch-protection.sh on the installed programs and shared
+# libraries, on libgcc.a, libgcc_eh.a and the crt objects (every member with
+# code) and on the hello programs.  Two libraries stay unmarked in part, with
+# the reason in branch-protection-exceptions.txt: libhwasan.so and libitm.so.
+#
 # Components: :lib holds only the runtime libraries (libgcc_s, libstdc++,
 # libatomic, libgomp, libitm, the sanitizers) and needs no compiler part;
 # :runtime the drivers, cpp, cc1, cc1plus, lto1 and the crt objects; :devel
@@ -57,6 +67,10 @@ class Gcc(CPackageRecipe):
     # the files of this recipe's directory: committed with the recipe, pinned
     # here so that a change of one is a change of the recipe
     local_sha256 = {
+        'branch-protection-exceptions.txt':
+            '024b88c9bcdd4dc0b206d37a3f4030c124edfac6197e49d76d193a683607109a',
+        'check-branch-protection.sh':
+            'd6b609a8dd68d334abe6e86c2d7a2a6622cc5b96ad154ab3e3eee12d6060883d',
         'check-results.sh':
             'a76de2eef9cd99ded8bfd5f3a3486cf81251e8ecbca809c2791962c1cdd7a49f',
         'expected-fail.txt':
@@ -202,6 +216,7 @@ class Gcc(CPackageRecipe):
               '--with-libstdcxx-zoneinfo=%(datadir)s/zoneinfo '
               '--enable-gnu-indirect-function --with-linker-hash-style=gnu '
               '--disable-multilib --disable-libssp --disable-libquadmath '
+              '--enable-standard-branch-protection '
               '--disable-libcc1 --without-isl --without-zstd --disable-nls '
               '|| { cat config.log; false; }; }')
         # the log is very long: to a file, its end printed on failure
@@ -244,6 +259,23 @@ class Gcc(CPackageRecipe):
         # the Strip policy does not look into libexec (cc1, cc1plus, lto1)
         r.Run('find %(destdir)s%(libexecdir)s/gcc -type f -perm /111 '
               '-exec strip -g {} +')
+        # every program and shared library installed here, cc1 and the target
+        # libraries included, is marked BTI, PAC and GCS, but for the named
+        # exceptions; on failure the unmarked input objects with code of the
+        # target libraries are named
+        r.Run('sh check-branch-protection.sh %(destdir)s '
+              'branch-protection-exceptions.txt || { '
+              'find build/aarch64-unknown-linux-gnu -path "*/.libs/*.o" '
+              '-exec sh check-branch-protection.sh --objects {} + '
+              '> /dev/null; false; }')
+        # what every link takes in: each member with code is marked, or one
+        # unmarked input drops the marking of all that gcc links
+        r.Run('sh check-branch-protection.sh --objects '
+              '%(destdir)s%(prefix)s/lib/gcc/*/*/libgcc.a '
+              '%(destdir)s%(prefix)s/lib/gcc/*/*/libgcc_eh.a '
+              '%(destdir)s%(prefix)s/lib/gcc/*/*/crtbegin*.o '
+              '%(destdir)s%(prefix)s/lib/gcc/*/*/crtend*.o '
+              '%(destdir)s%(prefix)s/lib/gcc/*/*/crtfastmath.o')
         r.Symlink('gcc', '%(bindir)s/cc')
         r.Symlink('../bin/cpp', '%(prefix)s/lib/cpp')
 
@@ -270,7 +302,10 @@ class Gcc(CPackageRecipe):
               'grep -qx "caught thrown 1 2 3" hello-cc.out && '
               'grep -q " $D%(libdir)s/libstdc++[.]so[.]6" hello-cc.out && '
               'grep -q " $D%(libdir)s/libgcc_s[.]so[.]1" hello-cc.out && '
-              '! grep -Eq " %(libdir)s/lib(stdc[+][+]|gcc_s)" hello-cc.out')
+              '! grep -Eq " %(libdir)s/lib(stdc[+][+]|gcc_s)" hello-cc.out && '
+              # linked without -mbranch-protection: marked by the default
+              'mkdir hello-marks && cp hello-c hello-cc hello-marks/ && '
+              'sh check-branch-protection.sh hello-marks')
         # the symbol versions of the rpm: provisions are those of the files
         r.Run('D=%(destdir)s && printf \'%(sonames)s\' | '
               'while IFS=: read -r so want; do '

@@ -23,6 +23,13 @@ class Mpfr(CPackageRecipe):
     version = '4.2.2'
     sha256 = 'b67ba0383ef7e8a8563734e2e889ef5ec3c3b898a01d00fa0a6869ad81c6ce01'
 
+    # the files of this recipe's directory: committed with the recipe, pinned
+    # here so that a change of one is a change of the recipe
+    local_sha256 = {
+        'check-branch-protection.sh':
+            'd6b609a8dd68d334abe6e86c2d7a2a6622cc5b96ad154ab3e3eee12d6060883d',
+    }
+
     # Build requirements by package name: the capsules' components are :rpm,
     # not :runtime, so the defaults of CPackageRecipe do not resolve.  The
     # compiler, assembler, linker, libc and kernel headers are the stage-1
@@ -67,12 +74,16 @@ class Mpfr(CPackageRecipe):
 
     def setup(r):
         r.macros.sha256 = r.sha256
+        r.macros.sums = ''.join('%s  %s\\n' % (h, f) for f, h in
+                                sorted(r.local_sha256.items()))
         # eu-strip is not in the chroot, and the Strip policy would skip
         r.macros.strip = 'strip -g'
         # the tarball is not extracted by addSource
         r.addSource('https://www.mpfr.org/mpfr-%(version)s/'
                     'mpfr-%(version)s.tar.xz')
-        r.Run("echo '%(sha256)s  mpfr-%(version)s.tar.xz' | sha256sum -c -")
+        for f in sorted(r.local_sha256):
+            r.addSource(f)
+        r.Run("printf '%(sha256)s  mpfr-%(version)s.tar.xz\\n%(sums)s' | sha256sum -c -")
         r.Run('tar -xJf mpfr-%(version)s.tar.xz --strip-components=1')
         # what builds this package: the stage-1 toolchain
         r.Run('gcc --version | head -n 1 && as --version | head -n 1 && '
@@ -85,3 +96,6 @@ class Mpfr(CPackageRecipe):
         r.Make()
         r.Make('check')
         r.MakeInstall()
+        # every program and shared library installed here is marked BTI, PAC
+        # and GCS (the cook fails otherwise)
+        r.Run('sh check-branch-protection.sh %(destdir)s')

@@ -53,17 +53,24 @@
 # changeset is checked, and after it the label: an :rpm component or a capsule
 # file on either is fatal (source_state.py refuse-capsules).
 #
-# STAGE=2 checks the build root: the installing blocks of the dry run, before
-# the source commit, and of the job, before `rmake commit`, are printed and
-# must hold no toolchain capsule (source_state.py refuse-toolchain-capsules;
-# the libxcrypt runtime capsule, which Fedora's python3 and coreutils need, is
-# the one exception), else the script stops before that commit.
+# STAGE=2 (and STAGE1_REBUILD) checks the build root: the installing blocks of
+# the dry run, before the source commit, and of the job, before `rmake commit`,
+# are printed and must hold no toolchain capsule (source_state.py
+# refuse-toolchain-capsules; the libxcrypt runtime capsule, which Fedora's
+# python3 and coreutils need, is the one exception), else the script stops
+# before that commit.
 #
 # STAGE=1 is frozen: a package that has a binary on 1-stage1 and whose recipe
 # differs from the label's stops the run before anything is built.  Stage 1 was
 # built from the recipes of Warren commit 308a258 (and the :source troves of
-# the label).  STAGE1_REBUILD=1 commits new source counts anyway; DRY_RUN_ONLY
-# is not affected.
+# the label).  DRY_RUN_ONLY is not affected.
+#
+# STAGE1_REBUILD=NAME rebuilds that one package of toolchain-stage1.txt: every
+# other listed package is left alone (no dry run, commit or build), even when
+# its recipe differs, and NAME may get a new source count.  It is built by the
+# stage-1 toolchain, so its build root is checked as that of STAGE=2 is.  It is
+# refused with another STAGE, with a DRY_RUN_ONLY of another package, and for a
+# name that is not listed.
 #
 # DRY_RUN_ONLY=NAME builds the recipe of that one package in the dry run only
 # (nothing is committed, no other package is looked at) and logs the chroot.
@@ -139,6 +146,22 @@ if [ -n "$STAGE" ]; then
 fi
 CONFIG_LABEL=$LABEL
 
+# STAGE1_REBUILD=NAME, checked before anything starts: from here on NAME is
+# the only package of the list
+STAGE1_REBUILD=${STAGE1_REBUILD:-}
+if [ -n "$STAGE1_REBUILD" ]; then
+    [ "$STAGE" = 1 ] || die "STAGE1_REBUILD is used only with STAGE=1"
+    [ "$STAGE1_REBUILD" != 1 ] || die "STAGE1_REBUILD takes a package name of toolchain-stage1.txt, not 1"
+    [[ " ${names[*]} " == *" $STAGE1_REBUILD "* ]] && [[ $STAGE1_REBUILD != *" "* ]] ||
+        die "STAGE1_REBUILD: '$STAGE1_REBUILD' is not listed in toolchain-stage1.txt"
+    [ "${DRY_RUN_ONLY:-$STAGE1_REBUILD}" = "$STAGE1_REBUILD" ] ||
+        die "STAGE1_REBUILD=$STAGE1_REBUILD with DRY_RUN_ONLY of another package ($DRY_RUN_ONLY)"
+    names=("$STAGE1_REBUILD")
+fi
+# the builds of the stage-1 toolchain: their chroot must hold no toolchain capsule
+root_checked=
+[ "$STAGE" != 2 ] && [ -z "$STAGE1_REBUILD" ] || root_checked=1
+
 [ "$(id -u)" = 0 ] || die "run as root (devenv/run-rmake --root)"
 capeff=$(awk '/^CapEff:/ {print $2}' /proc/self/status)
 [ $(( (0x$capeff >> 21) & 1 )) = 1 ] || die "CAP_SYS_ADMIN is missing (use devenv/run-rmake)"
@@ -201,7 +224,7 @@ log "conary and conary-policy found on $TOOLS_LABEL"
 # the STAGE=1 freeze, for every listed name before any is built: a recipe that
 # differs from the label's, of a package that has a binary there, is refused.
 # A label that cannot be read is an error, never "no binary"
-if [ "$STAGE" = 1 ] && [ -z "${DRY_RUN_ONLY:-}" ] && [ "${STAGE1_REBUILD:-}" != 1 ]; then
+if [ "$STAGE" = 1 ] && [ -z "${DRY_RUN_ONLY:-}" ] && [ -z "$STAGE1_REBUILD" ]; then
     for name in "${names[@]}"; do
         LABEL=${name_label[$name]}
         state=$(csrc recipe-state "$name") || die "cannot compare the recipe of $name with the label"
@@ -217,7 +240,7 @@ if [ "$STAGE" = 1 ] && [ -z "${DRY_RUN_ONLY:-}" ] && [ "${STAGE1_REBUILD:-}" != 
         has=$(python3 "$HERE/source_state.py" has-binary "$name" "$SCRATCH/frozen.troves") ||
             die "cannot read $name from $LABEL"
         [ "$has" = no ] ||
-            die "stage 1 is frozen: $name has a binary on $LABEL and recipes/$name/$name.recipe differs from the label's $name:source; stage 1 was built from the recipes of Warren commit 308a258 (and the :source troves of the label).  Set STAGE1_REBUILD=1 to commit a new source count there"
+            die "stage 1 is frozen: $name has a binary on $LABEL and recipes/$name/$name.recipe differs from the label's $name:source; stage 1 was built from the recipes of Warren commit 308a258 (and the :source troves of the label).  Set STAGE1_REBUILD=NAME to commit a new source count of that one package there"
     done
 fi
 
@@ -257,10 +280,11 @@ wait_job() {
     state=$(rmake query "$1" --info | tr -s ' ' | head -n 1)
     [[ $state =~ State:\ +Built ]] || die "job $1 is not Built ($state)"
 }
-# check_build_root JOB WHICH OUTCOME: STAGE=2 only.  Print the troves of JOB's
-# chroot and die, saying OUTCOME, unless they hold no toolchain capsule
+# check_build_root JOB WHICH OUTCOME: STAGE=2 and STAGE1_REBUILD only.  Print
+# the troves of JOB's chroot and die, saying OUTCOME, unless they hold no
+# toolchain capsule
 check_build_root() {
-    [ "$STAGE" = 2 ] || return 0
+    [ -n "$root_checked" ] || return 0
     rmake query "$1" --info --troves --logs > "$SCRATCH/root.info" 2>&1 || die "rmake query of job $1 failed"
     python3 "$HERE/source_state.py" installing-blocks "$SCRATCH/root.info" > "$SCRATCH/root.troves" ||
         die "cannot read the chroot troves of job $1"
@@ -328,7 +352,7 @@ for name in "${names[@]}"; do
             python3 "$HERE/source_state.py" buildreq-labels "$SCRATCH/dry.info" | while IFS=$'\t' read -r n l; do
                 log "dry run buildreqs from $n $l"
             done
-            [ "$STAGE" = 2 ] ||
+            [ -n "$root_checked" ] ||
                 python3 "$HERE/source_state.py" installing-blocks "$SCRATCH/dry.info" | sed 's/^/source: dry run installing: /'
             continue
         fi
@@ -368,7 +392,7 @@ for name in "${names[@]}"; do
         # real output the parsers' fixtures are made from.  Only the blocks:
         # the rest of the log is printed before the secret scan
         sed 's/^/source: job troves: /' "$SCRATCH/job.troves"
-        [ "$STAGE" = 2 ] ||
+        [ -n "$root_checked" ] ||
             python3 "$HERE/source_state.py" installing-blocks "$SCRATCH/job.info" | sed 's/^/source: job installing: /'
     else
         # the troves of the chroot, by label: where the build requirements came from

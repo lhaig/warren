@@ -1202,7 +1202,15 @@ was committed). Since the
 recipes now describe stage 2, a plain `STAGE=1` run would commit them over
 stage 1; it stops instead, before any commit, when a listed package has a
 source-built binary on 1-stage1 and its recipe differs from the label's.
-`STAGE1_REBUILD=1` overrides this. `DRY_RUN_ONLY` is not affected.
+`DRY_RUN_ONLY` is not affected.
+
+`STAGE1_REBUILD=NAME` rebuilds that one package of `toolchain-stage1.txt`.
+Every other listed package is left alone (no dry run, commit or build), even
+when its recipe differs; NAME may get a new source count. The package is built
+by the stage-1 toolchain, so its build root is checked as that of `STAGE=2` is,
+for the dry run and for the job. It is refused with another `STAGE`, with a
+`DRY_RUN_ONLY` of another package, with the old value `1` and with a name that
+is not listed.
 
 The list files are `toolchain-stage1.txt` and `toolchain-stage2.txt`, in build
 order, one `NAME [runtime|devel]` per line, `#` starts a comment; `runtime`
@@ -1313,7 +1321,8 @@ default): "long long reliability test 1", no working compiler. Fedora's
 `gmp-6.3.0-c23.patch` (upstream gmp rev 8e7bb4ae7a18, `acinclude.m4`) needs
 autoreconf, which has no capsule, so the recipe passes `CC='gcc -std=gnu17'` to
 configure. Not applied from Fedora: the debuginfo, Intel CET and s390x patches,
-`gmp-devel-arm64-pac-bti.patch` (needs autoreconf; PAC and BTI notes only),
+`gmp-devel-arm64-pac-bti.patch` (needs autoreconf; its assembly part is applied
+since gmp 6.3.0-2 of stage 2, see "Branch protection"),
 the multilib `gmp.h` wrappers and the FIPS `.hmac` files. m4's
 `gnulib-posix_addchdir` patch also needs autoreconf and is not needed: the
 release's configure builds and passes `make check` unpatched.
@@ -1974,8 +1983,8 @@ it builds. Other changes:
 No configure or compiler flag of a package changed besides the m4 variable.
 gmp's header still gives the missing `gcc-c++` capsule as the reason for no
 `--enable-cxx`. That held for stage 1 only; g++ is in the stage-2 chroot, and
-the option stays off so that both stages are configured alike. The comment is to
-be corrected at the next rebuild of gmp.
+the option stays off so that both stages are configured alike. The comment was
+corrected when gmp was rebuilt for branch protection.
 
 **m4 and posix_spawn.** 1-stage1's glibc is built with its own kernel-headers
 and headers of glibc 2.44, whose `spawn.h` redirects
@@ -2055,21 +2064,123 @@ owners and link targets are equal, except:
   shared libraries). gcc's 1627 files have the same sizes in both stages.
   Contents were not compared byte for byte; that is task 14.2.
 
-**Branch protection is lost in stage 2 (open).** The stage-1 gcc is built
-without branch protection for its target libraries: none of the 398 objects of
-its `libgcc.a` carries the AArch64 BTI/PAC/GCS property. The linker keeps the
-property only if every input has it, so glibc's configure reports "toolchain
-is enabled to support BTI... no" (stage 1: yes) and the stage-2 `libc.so.6`
-and dynamic loader are not marked, while stage 1's are. The kernel then does
-not enforce BTI or GCS for them. Nothing in stage 2 can repair this without
-changing the frozen stage-1 compiler or forcing the marking over unmarked
-code. The stage-2 gcc on `localhost@warren:1` has the same gap (0 of 398 objects
-of its `libgcc.a`; `libgcc_s.so.1` and `libstdc++.so.6` are unmarked too), so
-every program linked by it is unmarked, also when it is compiled with
-`-mbranch-protection=standard`. Fedora's `libgcc.a` has the property on 125 of
-398 objects, and its gcc links a marked program with that option. Fixing it means building gcc's target libraries with
-`-mbranch-protection=standard` (or `--enable-standard-branch-protection`) and
-rebuilding what that compiler built.
+**Branch protection is lost in stage 2 (solved).** The first stage-1 gcc was
+built by Fedora's capsule compiler without branch protection for anything gcc
+builds for the target: its libraries and also `crtbegin*.o` and `crtend*.o`.
+The linker keeps the AArch64 BTI/PAC/GCS property only if every input has it,
+so no program linked by stage 1's gcc was marked, not even with
+`-mbranch-protection=standard`, glibc's configure answered "no" for BTI and
+GCS, and nothing in stage 2 was marked. Fedora's `libgcc.a` carries the
+property as a note on 125 of 398 objects; the other 273, the C objects, carry
+it in `.ARM.attributes`, so all 398 are marked and counting notes alone
+understates it. See "Branch protection" below.
+
+### Branch protection (2026-12-22)
+
+gcc is configured with `--enable-standard-branch-protection`. The option makes
+the compiler mark what it emits by default, for every program it compiles and
+for its own target libraries. Nothing forces the property onto unmarked code
+(no `-z force-bti`, no `-z gcs=always`).
+
+**Order.** The compiler has to be rebuilt first, then everything it compiles:
+
+1. `STAGE=1 STAGE1_REBUILD=gcc` with `DRY_RUN_ONLY=gcc`, then without it: gcc
+   alone gets a second source count on `:1-stage1`. It is built by the first
+   stage-1 gcc; the three-stage bootstrap makes the result independent of that.
+2. `STAGE=2 DRY_RUN_ONLY=NAME` for each of the seven compiled packages, then one
+   `STAGE=2` run. kernel-headers has no compiled file and is not rebuilt.
+
+Each got one new source count: gcc 16.2.0-2 on `:1-stage1`; gcc 16.2.0-2,
+glibc 2.44-2, gmp 6.3.0-2, mpfr 4.2.2-2 on `:1`; m4 1.4.21-2, libmpc 1.4.1-2,
+binutils 2.47-2 on `:1-devel` (binaries `-2-1`). tcl, expect, dejagnu and bison
+on `:1-stage1`, and the first stage-1 gcc count, stay unmarked: they are build
+tools or superseded. A second `STAGE=2` run skipped all eight (10 s) and a
+second `STAGE=1 STAGE1_REBUILD=gcc` run committed nothing (2 s).
+
+| Build | Dry run / job (s) |
+|---|---|
+| gcc on 1-stage1 (run: 2917 s) | 1414 / 1485 |
+| m4 | 146 / 90 |
+| gmp | 74 / 75 |
+| mpfr | 90 / 88 |
+| libmpc | 46 / 45 |
+| binutils | 259 / 258 |
+| glibc | 928 / 933 |
+| gcc | 1433 / 1529 |
+
+The `STAGE=2` run took 6058 s. Every chroot, dry runs included, had
+`gcc:runtime` 16.2.0-2-1 from `:1-stage1` for the seven stage-2 packages.
+
+**The check.** Each of the seven recipes runs `check-branch-protection.sh` (the
+same file in each recipe directory) on its destdir: every installed ELF program
+and shared library must have BTI, PAC and GCS in its property note, except the
+files named with a reason in an exceptions file. gcc also checks every member
+of `libgcc.a` and `libgcc_eh.a` and the crt objects (by note or attributes),
+and that a C and a C++ program linked by the installed gcc are marked. glibc
+fails unless configure answers "yes" for BTI and for GCS.
+
+| File | Before | After |
+|---|---|---|
+| `libc.so.6`, `ld-linux-aarch64.so.1` | none | BTI PAC GCS |
+| `libgcc_s.so.1`, `libstdc++.so.6` | none | BTI PAC GCS |
+| `libgmp.so.10`, `libmpfr.so.6`, `libmpc.so.3` | none | BTI PAC GCS |
+| `gcc`, `cc1`, `ld.bfd`, `as`, `m4` | none | BTI PAC GCS |
+| C, C++, shared and static test programs (6) | 0 marked | 6 marked |
+| `libgcc.a` (398 objects) | 0 | 125 by note, 273 by attributes |
+| `libgcc_eh.a` (12 objects) | 0 | 5 by note, 7 by attributes |
+
+Checked files per package: gcc 36 (34 marked, 2 exceptions), glibc 292,
+binutils 22, one each for m4, gmp, mpfr and libmpc, all marked. gcc, `cc1` and
+`ld` are marked because a gcc built by the rebuilt stage 1 links them with
+marked crt files and libraries, and its bootstrap compiles them with marking on.
+
+**Exceptions** (both in gcc):
+
+- `libhwasan.so.0`: not marked. libsanitizer links
+  `hwasan_setjmp_x86_64.o`, which has no code on AArch64 and no property note,
+  and one such input drops the marking of the whole library.
+- `libitm.so.1`: BTI and PAC, no GCS. `libitm/config/aarch64/sjlj.S` declares
+  only those two: `GTM_longjmp` leaves the frames of a transaction with `br
+  x30` without popping the guarded control stack.
+
+**gmp.** Its arm64 assembly had no property note and no landing pads.
+`gmp-arm64-bti.patch` is the two `mpn/arm64` hunks of Fedora's patch by Bill
+Roberts, Arm (rpms/gmp f45, commit `31c0c024...`; LGPLv3+ or GPLv2+, as gmp),
+plus the GCS bit. The recipe writes the compiler's feature macros in front of
+`config.m4`, so they are defined before `arm64-defs.m4` uses them, and checks
+that every assembly function starts with `bti c`, `paciasp` or `pacibsp`. GCS
+was claimed only after reading the assembly for returns that do not match a
+call: `invert_limb` is reached by `bl` from `divrem_1`, the internal `bl` in
+popcount and hamdist keeps `x30` in `x8` and returns normally, and there is no
+`br` or `blr`. The comment in `gmp.recipe` about `--enable-cxx` is corrected.
+
+**Does it run.** The container's CPU reports BTI and pointer authentication
+(HWCAP2 BTI; `paca`, `pacg`), not GCS, on kernel 7.0.14-linuxkit. The
+kernel enforces BTI: a program marked BTI that calls, through a pointer, an
+assembly function without a landing pad is killed by SIGILL (rc 132), and the
+same program built with `-mbranch-protection=none` exits 0. The testsuites and
+the programs therefore ran under BTI, and **GCS marking was checked only
+statically**. No testsuite or program raised
+SIGILL. The committed `:1` and `:1-devel` packages were installed in a scratch
+root (with bash, coreutils, sed, grep, gawk and findutils from fc45), and C,
+C++, static and shared-library programs built there ran.
+
+**Testsuites.** m4, gmp, mpfr, libmpc, binutils and gcc report the same counts
+as in the table above. gmp: 177 pass, 1 skip. glibc: 6095 PASS, 243
+UNSUPPORTED, 16 XFAIL (before: 6074, 202, 16): both changes are in
+`misc`. The 21 more that pass match the 21 `tst-bti-*` tests that glibc's
+aarch64 Makefile adds when the toolchain supports BTI, and the 41 more
+unsupported fit its GCS tests, which this CPU cannot run. That is read from the
+Makefile; the build log has no result per test. No failure is outside an expected-fail list.
+
+**Installing with conary.** `conary update --resolve --test` with the install
+label path `:1 :1-devel fc45` resolves all eight. The real install of them
+into an empty root failed with `FileNotFoundError` in conary's `tmpDir` in three
+of three runs, and worked with `threaded False` in the conary configuration. The
+probable cause, not traced further, is a race in conary: it calls `chroot()` in
+the process while its download thread creates temporary files. The defect is in
+conary, not in these troves, and is not fixed here. `conary update` still exits
+1 with the one line `/sbin/ldconfig is not available`.
 
 ## The devel label (commit-devel.sh)
 

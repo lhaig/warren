@@ -77,6 +77,8 @@ class Binutils(CPackageRecipe):
     # the files of this recipe's directory: committed with the recipe, pinned
     # here so that a change of one is a change of the recipe
     local_sha256 = {
+        'check-branch-protection.sh':
+            'd6b609a8dd68d334abe6e86c2d7a2a6622cc5b96ad154ab3e3eee12d6060883d',
         'check-results.sh':
             'a76de2eef9cd99ded8bfd5f3a3486cf81251e8ecbca809c2791962c1cdd7a49f',
         'expected-fail.txt':
@@ -189,6 +191,9 @@ class Binutils(CPackageRecipe):
                  '%(libdir)s/*.la', '%(infodir)s/dir', allowNoMatch=True)
         r.Remove('%(prefix)s/aarch64-unknown-linux-gnu', recursive=True,
                  allowNoMatch=True)
+        # every program and shared library installed here is marked BTI, PAC
+        # and GCS (the cook fails otherwise)
+        r.Run('sh check-branch-protection.sh %(destdir)s')
         # the installed as and ld, never the chroot's: with LD_LIBRARY_PATH
         # on the installed libdir they load the installed libbfd and
         # libopcodes (the chroot's have the same names in /usr/lib64)

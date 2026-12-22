@@ -3,6 +3,11 @@ with ast (a recipe is Python that conary executes, so it is never imported)."""
 import ast
 
 
+# the packages stage 2 rebuilds and compiles (kernel-headers has its own test
+# file and no code)
+REBUILT = ["m4", "gmp", "mpfr", "libmpc", "binutils", "glibc", "gcc"]
+
+
 def class_of(text):
     """The one class of a recipe."""
     classes = [n for n in ast.parse(text).body if isinstance(n, ast.ClassDef)]

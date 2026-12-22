@@ -1,0 +1,4 @@
+# Warren: the shared libraries of gcc 16.2.0 that are not marked with all of
+# BTI, PAC and GCS, for check-branch-protection.sh: PATH<TAB>MISSING<TAB>reason.
+/usr/lib64/libhwasan.so.0.0.0	BTI PAC GCS	libsanitizer links hwasan_setjmp_x86_64.o, which has no code on AArch64 and no property note, and one such input drops the marking of the whole library
+/usr/lib64/libitm.so.1.0.0	GCS	libitm/config/aarch64/sjlj.S declares BTI and PAC only: GTM_longjmp leaves the frames of a transaction with br x30 without popping the guarded control stack

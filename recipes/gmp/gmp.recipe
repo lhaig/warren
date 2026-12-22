@@ -20,15 +20,31 @@
 #     Fedora fixes it with gmp-6.3.0-c23.patch (upstream gmp rev 8e7bb4ae7a18)
 #     to acinclude.m4 and then runs autoreconf; there is no autoconf on a
 #     capsule label, so the recipe selects the C standard instead.
-#   - no --enable-cxx: there is no gcc-c++ or libstdc++-devel capsule, so
-#     libgmpxx.so.4 and gmpxx.h are not built.
+#   - no --enable-cxx, so libgmpxx.so.4 and gmpxx.h are not built.  g++ is in
+#     the chroot (the stage-1 gcc); the option stays off so that the two
+#     stages are configured alike.
 #   - no --enable-fat (an x86 and powerpc option), no static library
 #     (--disable-static).
 #   - not applied: gmp-6.0.0-debuginfo.patch, gmp-intel-cet.patch,
-#     gmp-6.3.0-s390x-popcount.patch (other architectures),
-#     gmp-devel-arm64-pac-bti.patch (needs autoreconf; only adds PAC and BTI
-#     notes to the arm64 assembly), the gmp.h and gmp-mparam.h multilib
-#     wrappers, and the FIPS .hmac files (fipshmac).
+#     gmp-6.3.0-s390x-popcount.patch (other architectures), the gmp.h and
+#     gmp-mparam.h multilib wrappers, and the FIPS .hmac files (fipshmac).
+#
+# Branch protection: the arm64 assembly of 6.3.0 has no landing pads and no
+# property note, so libgmp.so stays unmarked whatever the compiler does.
+# gmp-arm64-bti.patch (its header records origin and licence) is the mpn/arm64
+# part of Fedora's gmp-devel-arm64-pac-bti.patch, by Arm, with the GCS bit
+# added; the rest of that patch needs autoreconf.  The patched arm64-defs.m4
+# reads ARM64_FEATURE_{BTI,PAC,GCS}_DEFAULT and ARM64_ELF, which the upstream
+# configure.ac would define: the cook takes them from the compiler's
+# predefined macros and puts them in front of config.m4 (after its include of
+# arm64-defs.m4 they would be read too late, and BTI would be silently off).
+# GCS is a claim about the code, checked on 2026-12-22 for every arm64 file
+# this build assembles (MPN_PATH "arm64 generic"): no br, blr or write of x30
+# to another target; the bl calls (invert_limb from divrem_1, the internal
+# subroutines of popcount and hamdist, which keep x30 in x8) all return to the
+# address bl left in x30.  A new arm64 file needs the same check.  The cook
+# fails unless every assembly entry point starts with a landing pad; nothing
+# is forced (no -z force-bti).
 # Explicit --build and --host stop configure from tuning for the CPU of the
 # build host: it picks the generic aarch64 target (MPN_PATH "arm64 generic").
 # make check runs in the cook: a failing test fails the build.
@@ -38,6 +54,15 @@ class Gmp(CPackageRecipe):
     name = 'gmp'
     version = '6.3.0'
     sha256 = 'a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898'
+
+    # the files of this recipe's directory: committed with the recipe, pinned
+    # here so that a change of one is a change of the recipe
+    local_sha256 = {
+        'check-branch-protection.sh':
+            'd6b609a8dd68d334abe6e86c2d7a2a6622cc5b96ad154ab3e3eee12d6060883d',
+        'gmp-arm64-bti.patch':
+            '7c13fa10710071a5b5e238b39bc09f4655593daa6989dae5843766c705e325eb',
+    }
 
     # Build requirements by package name: the capsules' components are :rpm,
     # not :runtime, so the defaults of CPackageRecipe do not resolve.  The
@@ -75,6 +100,7 @@ class Gmp(CPackageRecipe):
         'gawk',
         'grep',
         'sed',
+        'patch',
         'tar',
         'xz',
         'gzip',
@@ -83,12 +109,17 @@ class Gmp(CPackageRecipe):
 
     def setup(r):
         r.macros.sha256 = r.sha256
+        r.macros.sums = ''.join('%s  %s\\n' % (h, f) for f, h in
+                                sorted(r.local_sha256.items()))
         # eu-strip is not in the chroot, and the Strip policy would skip
         r.macros.strip = 'strip -g'
         # the tarball is not extracted by addSource
         r.addSource('https://ftp.gnu.org/gnu/gmp/gmp-%(version)s.tar.xz')
-        r.Run("echo '%(sha256)s  gmp-%(version)s.tar.xz' | sha256sum -c -")
+        for f in sorted(r.local_sha256):
+            r.addSource(f)
+        r.Run("printf '%(sha256)s  gmp-%(version)s.tar.xz\\n%(sums)s' | sha256sum -c -")
         r.Run('tar -xJf gmp-%(version)s.tar.xz --strip-components=1')
+        r.Run('patch -p1 -i gmp-arm64-bti.patch')
         # what builds this package: the stage-1 toolchain
         r.Run('gcc --version | head -n 1 && as --version | head -n 1 && '
               'ld --version | head -n 1 && '
@@ -97,9 +128,38 @@ class Gmp(CPackageRecipe):
         r.Configure('--build=aarch64-unknown-linux-gnu '
                     '--host=aarch64-unknown-linux-gnu --disable-static '
                     "CC='gcc -std=gnu17'")
+        # what the patched arm64-defs.m4 reads, from the compiler and its
+        # CFLAGS, in front of config.m4
+        r.Run("cflags=$(sed -n 's/^CFLAGS = //p' Makefile) && "
+              'gcc -std=gnu17 $cflags -dM -E - < /dev/null > predefined.h && '
+              "awk '$2 ~ /^__ARM_FEATURE_(BTI|PAC|GCS)_DEFAULT$/ "
+              '{n = $2; sub(/^__ARM_/, "ARM64_", n); '
+              'print "define(" n ", " $3 ")dnl"} '
+              '$2 == "__ELF__" {print "define(ARM64_ELF, 1)dnl"}\' '
+              'predefined.h > arm64-features.m4 && cat arm64-features.m4 && '
+              'for m in FEATURE_BTI_DEFAULT FEATURE_PAC_DEFAULT '
+              'FEATURE_GCS_DEFAULT ELF; do '
+              'grep -q "^define(ARM64_$m, " arm64-features.m4 || '
+              '{ echo "the compiler does not define ARM64_$m"; exit 1; }; '
+              'done && cat arm64-features.m4 config.m4 > config.m4.new && '
+              'mv config.m4.new config.m4')
         r.Make()
+        # a marked library whose assembly lacks a landing pad dies of SIGILL:
+        # each function of each assembly object starts with one
+        r.Run('for a in mpn/*.asm; do [ -f $a ] && '
+              'o=mpn/.libs/$(basename $a .asm).o && '
+              'objdump -d --no-show-raw-insn $o > entries.dis && '
+              "awk '/^[0-9a-f]+ <.*>:$/ {name = $2; getline; n++; "
+              'if (!($2 == "paciasp" || $2 == "pacibsp" || '
+              '$2 == "bti" && $3 == "c")) '
+              '{print "no landing pad: " name; bad = 1}} '
+              "END {exit bad || !n}' entries.dis || "
+              '{ echo "no landing pad check passed for $a"; exit 1; }; done')
         r.Make('check')
         r.MakeInstall()
+        # every program and shared library installed here is marked BTI, PAC
+        # and GCS (the cook fails otherwise)
+        r.Run('sh check-branch-protection.sh %(destdir)s')
         # only the files at the top of the tree are documentation: not the
         # README files below it (a list: conary reads a tuple as one filter
         # with a file mode)
