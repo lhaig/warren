@@ -1,6 +1,9 @@
 """Helpers of the recipe tests: read a recipe's class, attributes and sources
 with ast (a recipe is Python that conary executes, so it is never imported)."""
 import ast
+import os
+import subprocess
+import tempfile
 
 
 # the packages stage 2 rebuilds and compiles (kernel-headers has its own test
@@ -44,6 +47,23 @@ def checksum_before_extraction(text):
     assert check[0] < extract[0]
     assert "%(sha256)s" in lines[check[0]]
     assert "r.macros.sha256 = r.sha256" in lines
+    checksum_decides(ast.literal_eval(lines[check[0]][len("r.Run("):-1]))
+
+
+def checksum_decides(step):
+    """Run STEP, the checksum command, with a sha256sum that accepts and one
+    that refuses: the step must succeed and fail with it."""
+    with tempfile.TemporaryDirectory() as d:
+        fake = os.path.join(d, "sha256sum")
+        for rc in (0, 1):
+            with open(fake, "w") as f:
+                f.write("#!/bin/sh\ncat > /dev/null\nexit %d\n" % rc)
+            os.chmod(fake, 0o755)
+            got = subprocess.run(
+                ["sh", "-ec", step.replace("%(", "(")], cwd=d,
+                env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]),
+                capture_output=True)
+            assert (got.returncode == 0) == (rc == 0), step
 
 
 def code_of(text):

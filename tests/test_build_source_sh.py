@@ -177,8 +177,8 @@ rmake() {
     case $1 in
     build) echo "${3%%=*}" > "$TEST_LOG.built"; echo "Created job 7"
         [ -z "${RMAKE_CWD:-}" ] || echo "rmake-cwd: $(ls "$RMAKE_CWD" | tr '\n' ' ')" >> "$TEST_LOG" ;;
-    poll) echo "poll ok" ;;
-    query) case "$*" in *--troves*) cat "$STUB_INFO" ;; *) echo "State: Built" ;; esac ;;
+    poll) echo "poll ok"; [ -z "${STUB_POLL_FAILS:-}" ] || return 1 ;;
+    query) case "$*" in *--troves*) cat "$STUB_INFO" ;; *) echo "State: ${STUB_JOB_STATE:-Built}" ;; esac ;;
     changeset) : > "$3" ;;
     commit) cat "$TEST_LOG.built" >> "$TEST_LOG.done"; echo "committed" ;;
     esac
@@ -410,6 +410,23 @@ def test_dry_run_only_commits_nothing_and_looks_at_one_package(tmp_path):
     for later in ("gmp.recipe", "commit-source commit", "rmake commit",
                   "recipe-state gmp", "commit-source decision"):
         assert later not in log, later
+
+
+@pytest.mark.parametrize("failure", [{"STUB_JOB_STATE": "Failed"},
+                                     {"STUB_POLL_FAILS": "1"}])
+@pytest.mark.parametrize("stage", ["1", "2"])
+def test_a_dry_run_that_does_not_build_costs_no_source_count(tmp_path, stage,
+                                                             failure):
+    p, log = stage_run(tmp_path, stage, "gmp\n", state="commit", **failure)
+    assert p.returncode == 1
+    assert "job 7 " in p.stderr
+    assert "rmake build --no-watch gmp.recipe" in log
+    assert "commit-source commit" not in log
+    assert "rmake commit" not in log
+    # the positive control: the same dry run, built, commits the source
+    p, log = stage_run(tmp_path / "ok", stage, "gmp\n", state="commit")
+    assert p.returncode == 0, p.stderr
+    assert "commit-source commit gmp" in log
 
 
 def test_dry_run_only_keeps_the_changeset_only_when_asked(tmp_path):

@@ -1079,17 +1079,18 @@ def test_gcc_provides_the_rpm_names_without_a_fedora_version():
         assert not re.search(r"-\d+\.\d+\.\d+", d), d
 
 
-def test_gcc_compares_the_provided_symbol_versions_with_readelf(tmp_path):
+@pytest.mark.parametrize("name", ["gcc", "glibc"])
+def test_the_provided_symbol_versions_are_compared_with_readelf(tmp_path, name):
     # the step is run as the cook runs it, with a readelf that prints the
     # fake library it is given
-    versions = attr(class_of(load("gcc")), "soname_versions")
+    versions = attr(class_of(load(name)), "soname_versions")
     libdir = tmp_path / "dest" / "usr" / "lib64"
     libdir.mkdir(parents=True)
     fake = tmp_path / "bin" / "readelf"
     fake.parent.mkdir()
     fake.write_text('#!/bin/sh\ncat "$2"\n')
     fake.chmod(0o755)
-    step = (gcc_step("readelf -V")
+    step = (only_run("readelf -V", name)
             .replace("%(destdir)s", str(tmp_path / "dest"))
             .replace("%(libdir)s", "/usr/lib64"))
     env = dict(os.environ,
@@ -1110,7 +1111,7 @@ def test_gcc_compares_the_provided_symbol_versions_with_readelf(tmp_path):
     assert "provision of" not in good.stdout
     # every library, not only the last of the loop
     for so, want in versions.items():
-        write(so, want.split() + ["WRONG_1.0"])
+        write(so, want.split() + ["GLIBC_WRONG_1.0"])
         wrong = check()
         assert wrong.returncode != 0, so
         assert "provision of %s says" % so in wrong.stdout
