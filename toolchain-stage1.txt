@@ -4,8 +4,8 @@
 # '#' starts a comment.  kernel-headers, m4, gmp, mpfr, libmpc, tcl, expect,
 # dejagnu, binutils, bison, glibc and gcc have their recipes (m4 is gmp's
 # build requirement; tcl, expect and dejagnu, in that order, are the testsuite
-# binutils runs under DejaGnu's runtest; bison is glibc's build requirement,
-# PRD FR-10; gcc is last, built against the stage-1 glibc and binutils):
+# binutils runs under DejaGnu's runtest; bison is glibc's build requirement;
+# gcc is last, built against the stage-1 glibc and binutils):
 #
 kernel-headers
 m4

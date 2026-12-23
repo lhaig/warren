@@ -191,7 +191,7 @@ def buildreq_labels(text):
 
 
 # the toolchain names that must come from source (docs/build-roots.md, "Deny
-# set for the 14.1 check"), after removing the component
+# set for the stage-2 check"), after removing the component
 TOOLCHAIN_RE = re.compile(
     r"^(binutils|cpp|gcc|gcc-c\+\+|glibc|libasan|libatomic|libgcc|libgomp|"
     r"libmpc|libstdc\+\+|libubsan|libxcrypt|gmp|mpfr|kernel-headers)(-.*)?\Z")

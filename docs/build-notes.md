@@ -1195,9 +1195,8 @@ Stage 2 keeps `fc45-devel` on its path, last, because `make`, `patch`, `tar`,
 `bzip2` and `ed` exist only there; the build-root check below is what keeps the
 toolchain capsules of that label out. `:1` and `:1-devel` are **not** on the
 path: every stage-2 package is built by, and links against, the stage-1 troves
-only, so that no chroot holds two versions of a library. (This closes the open
-point of task 12.2. It differs from the wording "builds search both" in FR-12
-of the PRD: the two labels are searched by installs, not by stage-2 builds.)
+only, so that no chroot holds two versions of a library. Installs, and builds
+after stage 2, search the two labels.
 
 **Stage 1 is frozen.** The recipes as built for stage 1 are Warren commit
 `308a258` and the `:source` troves on `localhost@warren:1-stage1` (the latter
@@ -1327,7 +1326,7 @@ The job's `rmake query --info --troves --logs` installing blocks and
 `build-source.sh` logs them (`source: job installing:`, `source: job troves:`),
 and nothing else of the rMake log, before the secret scan.
 
-#### m4, gmp, mpfr, libmpc (stage 1, task 12.4)
+#### m4, gmp, mpfr, libmpc (stage 1)
 
 `toolchain-stage1.txt` lists `kernel-headers`, `m4`, `gmp`, `mpfr`, `libmpc` in
 that order. Each recipe is written by hand from the upstream tarball, pinned by
@@ -1342,7 +1341,7 @@ same file:
 | mpfr | 4.2.2 | www.mpfr.org `.tar.xz` (byte-identical to ftp.gnu.org gnu/mpfr) | mpfr: SHA512 `eb9e7f51...59a9` |
 | libmpc | 1.4.1 | ftp.gnu.org gnu/mpc `mpc-1.4.1.tar.xz` | libmpc: SHA512 `cdfbe64e...a5b9` |
 
-m4 is in neither fc45 nor fc45-devel; gmp's configure needs it (FR-8), so it is
+m4 is in neither fc45 nor fc45-devel; gmp's configure needs it, so it is
 built first and gmp names `m4:runtime`. There is no gmp-devel, mpfr-devel or
 libmpc-devel capsule: the `-devel` files are compared with the upstream install.
 
@@ -1416,8 +1415,7 @@ the second source count `gmp:source=6.3.0-2` built `gmp=6.3.0-2-1`, and
 held the capsule (it resolves against the 6.3.0-1-1 trove, which lacks the
 provision). mpfr 4.2.2-1-1 and libmpc 1.4.1-1-1 were not rebuilt: they were
 built against the same gmp 6.3.0 headers and soname either way, so no new
-source counts were spent. The first chroot built after 6.3.0-2-1 (binutils,
-task 13.1) shows whether the capsule is gone. The rebuild's first dry run
+source counts were spent. The rebuild's first dry run
 failed the pinned sha256 check on a gmplib.org download; the recipe now fetches
 the same file (same sha256) from ftp.gnu.org.
 The mpfr build also has the mpfr capsule (gcc and cpp require `libmpfr.so.6`
@@ -1462,7 +1460,7 @@ Differences, all explained:
   toolchain on a capsule label, so `--enable-cxx` is off. Nothing in the chroots
   requires libgmpxx.
 
-#### tcl, expect, dejagnu, binutils (stage 1, task 13.1)
+#### tcl, expect, dejagnu, binutils (stage 1)
 
 `toolchain-stage1.txt` now lists `kernel-headers m4 gmp mpfr libmpc tcl expect
 dejagnu binutils`. The first three are the binutils testsuite's tools (DejaGnu
@@ -1621,7 +1619,7 @@ extra 260`.
   blocks, and shows the whole log of a failed job (`QUERY_TAIL`). It does
   nothing for a recipe already on the label.
 
-#### bison and glibc (stage 1, task 13.2)
+#### bison and glibc (stage 1)
 
 `toolchain-stage1.txt` now ends `... binutils bison glibc`. Result on
 `localhost@warren:1-stage1` (STAGE=1, 2026-12-22), flavor `is: aarch64`, one
@@ -1634,8 +1632,8 @@ source count each, no `:rpm` component:
 
 A second run of the script skips all eleven packages and commits nothing.
 
-**bison.** No capsule label has bison and glibc's configure needs it (PRD
-FR-10). Upstream `bison-3.8.2.tar.xz`, the version of Fedora 45; SHA512 as in
+**bison.** No capsule label has bison and glibc's configure needs
+it. Upstream `bison-3.8.2.tar.xz`, the version of Fedora 45; SHA512 as in
 Fedora dist-git's `sources`. No patches, no `--disable-static` (`liby.a` is
 static only). `yacc` and its man page are removed as in Fedora;
 `bison:runtime` requires `m4:runtime`. `make check`: 776 tests, 377 passed, 0
@@ -1743,7 +1741,7 @@ libraries match.
   `nss_hesiod`, `libmemusage.so`, `libc_malloc_debug.so.0`, `makedb`,
   `pcprofiledump`, `xtrace`, `/var/db/Makefile`.
 
-**glibc: rpm: provisions** (FR-7). `rq --deps` of the 137 capsules of a
+**glibc: rpm: provisions.** `rq --deps` of the 137 capsules of a
 stage-1 chroot has these `rpm:` requirements on glibc names:
 
 | requirement | required by | provided |
@@ -1763,7 +1761,7 @@ version or release, `config[glibc]`, `bundled[gnulib]`, the `glibc-langpack`
 and `glibc-minimal-langpack` names, `glibc-headers[aarch64]` and
 `libpcprofile.so[64bit]` (nothing outside the glibc capsules requires them).
 
-**Note for gcc (13.3 and later).** The requirements of gcc, libstdc++ and libxcrypt-devel
+**Note for gcc.** The requirements of gcc, libstdc++ and libxcrypt-devel
 are met by the source trove. The capsules `glibc-devel`, `glibc-common` and
 `glibc-minimal-langpack` require `rpm: glibc-2.44-3.fc45`, and `glibc` requires
 `glibc-common-2.44-3.fc45` and `glibc-langpack-2.44-3.fc45`: a buildRequire of
@@ -1775,7 +1773,7 @@ resolve to the source glibc, so a chroot can get both; two glibcs share the
 paths of `libc.so.6` and the loader (the last installed wins, silently), and a
 mixed pair can break every program.
 
-#### gcc (stage 1, task 13.3)
+#### gcc (stage 1)
 
 `toolchain-stage1.txt` now ends `... bison glibc gcc`. Result on
 `localhost@warren:1-stage1` (STAGE=1, 2026-12-22), flavor `is: aarch64`, one
@@ -1832,7 +1830,7 @@ Deviations from Fedora 45's `gcc.spec` (aarch64):
   PIE are not set (the first two are RHEL only in the spec).
 - `MAKEINFO=true`: no info manuals (no label has makeinfo).
 
-**Toolchain of the build (FR-11).** The compiler is the capsules `gcc`,
+**Toolchain of the build.** The compiler is the capsules `gcc`,
 `gcc-c++` and `libstdc++-devel` 16.2.1 from fc45-devel, which bring `cpp`,
 `libgcc`, `libstdc++`, `libgomp`, `libatomic`, `libasan`, `libubsan` and
 `libxcrypt` capsules. binutils, glibc, gmp, mpfr, libmpc and kernel-headers
@@ -1888,7 +1886,7 @@ tests) and the libstdc++, libgomp, libatomic, libitm and libgcc testsuites.
 `hello.c` and `hello.cc` (vector, iostream, a thrown exception) with cc1,
 cc1plus, headers, libstdc++.so.6 and libgcc_s.so.1 of `%(destdir)s`.
 
-After the commit (US-005), `check-stage1-chroot.sh` assembles a root with
+After the commit, `check-stage1-chroot.sh` assembles a root with
 `conary update gcc=localhost@warren:1-stage1 filesystem --resolve`, refuses
 any toolchain capsule (`source_state.py refuse-toolchain-capsules`, the deny
 pattern of `build-roots.md`) and compiles and runs the same two programs in a
@@ -1906,7 +1904,7 @@ zlib-ng-compat from fc45. `conary update` exits 1 there with `error:
 /sbin/ldconfig is not available` (no `glibc:runtime`); the script accepts
 exactly that error and no other.
 
-**rpm: provisions** (FR-7). Provided, each also as `[aarch-64]`: `gcc`, `cpp`,
+**rpm: provisions.** Provided, each also as `[aarch-64]`: `gcc`, `cpp`,
 `libgcc`, `libgomp`, `libatomic`, `libasan`, `libubsan`; and `SONAME[64bit]`
 with symbol versions for libasan.so.8, libatomic.so.1, libgcc_s.so.1,
 libgomp.so.1 and libubsan.so.1. The recipe compares these versions with
@@ -1948,7 +1946,7 @@ libstdc++, libgcc, libgomp, libatomic, libasan and libubsan against the trove,
   Fedora packages not compared, three man pages (fsf-funding, gfdl, gpl),
   `libitm.info` and the 7 files of `/usr/share/doc/gcc-16.2.0`.
 
-**For 14.1.**
+**For stage 2.**
 - A bare `gcc` in buildRequires now resolves to this trove (1-stage1 is ahead
   of fc45-devel), while the `gcc-c++` capsule requires
   `gcc-16.2.1-3.fc45`. Recipes of stage 2 have to name the source components
@@ -1958,7 +1956,7 @@ libstdc++, libgcc, libgomp, libatomic, libasan and libubsan against the trove,
   glibc (above).
 - `check-stage1-chroot.sh` shows the deny check to reuse.
 
-#### Stage 2: the toolchain rebuilt by the stage-1 toolchain (task 14.1)
+#### Stage 2: the toolchain rebuilt by the stage-1 toolchain
 
 `toolchain-stage2.txt`, in build order:
 
@@ -1973,7 +1971,7 @@ libstdc++, libgcc, libgomp, libatomic, libasan and libubsan against the trove,
 | glibc | `localhost@warren:1` |
 | gcc | `localhost@warren:1` |
 
-tcl, expect, dejagnu and bison are not rebuilt (FR-12). Commands, from the
+tcl, expect, dejagnu and bison are not rebuilt: they are build tools only. Commands, from the
 conary checkout:
 
 ```
@@ -2103,7 +2101,7 @@ owners and link targets are equal, except:
   2190416, `libgmp.so` 2299920 to 523856, `ld.bfd` 5747616 to 2719104. 27
   files of binutils and 306 of glibc differ in size (ELF objects, static and
   shared libraries). gcc's 1627 files have the same sizes in both stages.
-  Contents were not compared byte for byte; that is task 14.2.
+  Contents were not compared byte for byte here; see "Self-hosting proof".
 
 **Branch protection is lost in stage 2 (solved).** The first stage-1 gcc was
 built by Fedora's capsule compiler without branch protection for anything gcc
@@ -2227,7 +2225,7 @@ install runs without threads. `conary update` still exits
 
 ### Self-hosting proof (2026-12-23)
 
-Criteria 3 and 4 of US-006: stage 1 against stage 2, and rMake building C with
+Stage 1 against stage 2, and rMake building C with
 `:1` and `:1-devel` in place of `fc45-devel`. Nothing was committed to a Warren
 or bootstrap label.
 
@@ -2284,8 +2282,7 @@ libraries, `libdep.so`, the members of 5 archives, 2 build logs). `as` is
 3619104 bytes against 1321144, `.text` 0x4c00c against 0x4eb3c; `ld.bfd`
 5747616 against 2784744, `.text` 0x610e4 against 0x64168.
 
-**Criterion 3 of US-006 is therefore met for binutils by a fixed point, not by
-equality with stage 1.**
+**binutils is therefore proven by a fixed point, not by equality with stage 1.**
 
 #### Fixed-point builds
 
@@ -2357,7 +2354,7 @@ Trove lists of all eight labels, before and after: only `localhost@rmake:e2e`
 
 ### The boot proof with the toolchain on its labels (2026-12-23)
 
-US-007: the bootable system still holds the fc45 capsules and none of the
+The bootable system still holds the fc45 capsules and none of the
 source-built toolchain. Only stages that commit nothing were run:
 
     ./run-proof.sh --repo hosted --from root

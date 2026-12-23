@@ -1,6 +1,6 @@
 # Warren build roots: how rMake picks toolchain troves across labels
 
-Research note for tasks 12.2 and 14.1 (Phases 12-14, self-hosting toolchain). Paths
+Research note for the self-hosting toolchain, written before stage 2. Paths
 are relative to the `rmake` checkout (`/rmake` in the container) unless they start
 with `conary/` (`/src`) or `warren/`. Line numbers are those of rmake f85963e and
 the conary working tree at the time of writing.
@@ -12,7 +12,7 @@ Short answers:
 2. Stage 1 works with label order: put `:1-stage1` ahead of fc45 and fc45-devel.
 3. Stage 2 cannot be guaranteed by label order. A name missing on `:1-stage1`
    falls through, and dependency resolution adds troves the recipe never named.
-   Add a post-resolve check on the job's installed-trove list (14.1).
+   Add a post-resolve check on the job's installed-trove list.
 4. Capsule names (`glibc-devel`) and Conary components (`glibc:devel`) are
    different trove names. A recipe must name the component for a from-source
    build root.
@@ -148,7 +148,7 @@ Also:
 
 ### Blocker: every capsule requires the glibc capsule by rpm name
 
-**Superseded (FR-7 and the stage-1 glibc).** Source troves can now carry `rpm:`
+**Superseded (by the stage-1 glibc).** Source troves can now carry `rpm:`
 provisions and the stage-1 glibc declares those the capsules ask for, so a
 stage-2 chroot holds no glibc capsule; what follows is the state of
 2026-12-20.
@@ -164,8 +164,8 @@ Checked after the experiment (read-only `conary rq --deps`, 2026-12-20):
   (`conary/build/packagepolicy.py:2653-2658`, `_markProvides` at about line 3383).
 
 So while the stage-2 chroot holds any fc45 capsule (bash, coreutils, python3,
-conary's dependencies), dependency resolution adds the glibc capsule, and the
-14.1 check as specified can never pass. Mechanisms 1 to 4 below detect the leak
+conary's dependencies), dependency resolution adds the glibc capsule, and a
+check for no glibc capsule can never pass. Mechanisms 1 to 4 below detect the leak
 but do not remove it. The options for removing it:
 
 - **A. Let source troves carry `rpm:` provisions.** Extend Conary's `Provides`
@@ -177,8 +177,8 @@ but do not remove it. The options for removing it:
   headers or static/devel parts (`gcc`, `cpp`, `binutils`, `glibc-devel`,
   `kernel-headers`, `libmpc`, `gmp`/`mpfr` devel parts) in the chroot. The
   glibc, libgcc and libstdc++ runtime capsules stay because the capsules need
-  them, and the comparison in 14.2 shows whether the result depends on them.
-  This needs a PRD change, and it leaves the silent path-overwrite problem
+  them, and the comparison of the stages shows whether the result depends on them.
+  It leaves the silent path-overwrite problem
   above between `glibc:lib` and `glibc:rpm`.
 - **C. A chroot of source troves only.** Every build requirement of the seven
   packages, built from source (bash, coreutils, make, sed, gawk, grep, perl,
@@ -187,11 +187,11 @@ but do not remove it. The options for removing it:
 `libxcrypt` is in the deny set below only because `glibc-devel` pulls it.
 It is not one of the seven packages. If stage 2 needs `crypt.h` or libcrypt,
 the deny set cannot include it without adding libxcrypt to the build list.
-That is a scope question for 14.1.
+That is a scope question for stage 2.
 
 ### Mechanisms, in the order to prefer
 
-1. **Post-resolve check (recommended for 14.1).** Keep the label path
+1. **Post-resolve check (recommended).** Keep the label path
    `tools :1-stage1 fc45` (drop fc45-devel only if the non-toolchain
    requirements, `make`, `cmake`, `tar`, `patch`, `bzip2` which live there today,
    allow it; see 12.2) and add a check on the finished job. After
@@ -213,12 +213,12 @@ That is a scope question for 14.1.
    per-name label filter in `resolvesource.py` would stop the leak at resolution
    time. The check in 1 is cheaper.
 
-### Deny set for the 14.1 check
+### Deny set for the stage-2 check
 
 **As built** (`source_state.py`, `check_toolchain_troves`): any trove whose name,
 without its component, matches the pattern below and whose label starts with
 `localhost@bootstrap:`; and a list with no toolchain trove from 1-stage1 fails.
-One exception, decided for 14.1: the runtime capsule `libxcrypt` from fc45
+One exception, decided for stage 2: the runtime capsule `libxcrypt` from fc45
 (package and `libxcrypt:rpm`), which fc45 capsules need for `libcrypt.so.2` and
 which no Warren package replaces. `libxcrypt-devel`, `gcc-c++` and
 `libstdc++-devel` stay denied. `STAGE=2 build-source.sh` runs it on the dry run
@@ -298,7 +298,7 @@ A source-built trove gets the components Conary policy assigns
   `build-notes.md`): the recommendation was `buildLabel localhost@warren:1`, ILP
   `localhost@warren:tools localhost@warren:1-stage1 localhost@bootstrap:fc45`,
   adding `localhost@bootstrap:fc45-devel` last only if non-toolchain build
-  requirements need it (`make`, `cmake`, `patch`, `tar`, `bzip2`); the 14.1 check
+  requirements need it (`make`, `cmake`, `patch`, `tar`, `bzip2`); the check
   allows those names. If fc45-devel is present, the check is what keeps the
   toolchain out, not the label order.
 - Pass the label and ILP through `rmake_write_config "$LABEL" "$ILP"`; keep
@@ -310,7 +310,7 @@ A source-built trove gets the components Conary policy assigns
   builds should set the node's `loadThreshold` in the node config, not in
   Warren's scripts.
 
-**14.1, stage-2 check.**
+**Stage-2 check.**
 
 - Input: the job id of each stage-2 build. Command: `rmake query JOB --info
   --troves --logs`.

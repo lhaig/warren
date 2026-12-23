@@ -436,7 +436,7 @@ def test_dry_run_only_does_nothing_for_a_recipe_that_is_on_the_label(tmp_path):
     assert "rmake build" not in log and "rmake commit" not in log
 
 
-# ---- STAGE=2: the build root holds no Fedora toolchain (task 14.1) ----
+# ---- STAGE=2: the build root holds no Fedora toolchain ----
 
 def test_stage_two_refuses_the_build_root_of_the_dry_run(tmp_path):
     p, log = stage_run(tmp_path, "2", "gmp\n", state="commit", info=CAPSULE_INFO)
@@ -544,7 +544,7 @@ def test_stage_one_freeze_stops_when_the_label_cannot_be_read(tmp_path):
     assert "rmake_start" not in log and "commit-source commit" not in log
 
 
-# ---- STAGE1_REBUILD=NAME: one package, and nothing else (task 16.1) ----
+# ---- STAGE1_REBUILD=NAME: one package, and nothing else ----
 
 @pytest.mark.parametrize("state", ["commit", "unchanged"])
 def test_stage_one_rebuild_processes_only_the_named_package(tmp_path, state):

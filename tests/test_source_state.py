@@ -203,7 +203,7 @@ def test_stage_list_runtime_is_the_default_and_devel_is_stage_two_only():
 
 
 def test_the_tracked_stage_lists_parse_and_name_recipes_that_exist():
-    # the lists are comments only until the recipes exist (task 12.3); a name
+    # the lists are comments only until the recipes exist; a name
     # on one must have its recipe
     for stage in ("1", "2"):
         path = os.path.join(HERE, source_state.stage_config(stage)[0])
@@ -339,7 +339,7 @@ def test_installing_blocks_keeps_the_blocks_only(tmp_path, capsys):
     assert capsys.readouterr().out.splitlines() == lines
 
 
-# ---- real output of the kernel-headers build (task 12.3) ----
+# ---- real output of the kernel-headers build ----
 
 def fixture(name):
     with open(os.path.join(HERE, "tests", "fixtures", name)) as f:
@@ -367,7 +367,7 @@ def test_real_job_troves_parse_and_hold_no_capsule():
             "kernel-headers", text + "  kernel-headers:rpm=7.3.3-1-0.1\n")
 
 
-# ---- refuse-toolchain-capsules (check-stage1-chroot.sh, task 14.1) ----
+# ---- refuse-toolchain-capsules (check-stage1-chroot.sh) ----
 
 CLEAN_ROOT = (
     "gcc=localhost@warren:1-stage1/16.2.0-1-1\n"
@@ -429,7 +429,7 @@ def test_toolchain_check_command(tmp_path, capsys):
     assert source_state.main(["refuse-toolchain-capsules", str(f)]) == 1
 
 
-# ---- the stage-2 build root (build-source.sh, task 14.1) ----
+# ---- the stage-2 build root (build-source.sh) ----
 
 # the installing blocks of two real jobs: the stage-2 dry run of m4, and the
 # stage-1 build of glibc, whose chroot held the capsule glibc and gcc
@@ -490,7 +490,7 @@ def test_toolchain_check_command_takes_the_allowance(tmp_path):
     assert source_state.main(cmd + ["--allow", "glibc"]) == 1
 
 
-# ---- --require-label: the toolchain of the given labels only (task 14.2) ----
+# ---- --require-label: the toolchain of the given labels only ----
 
 STAGE2_LABELS = ("localhost@warren:1", "localhost@warren:1-devel")
 STAGE2_TOOLCHAIN = (
@@ -584,7 +584,7 @@ def test_has_binary_says_whether_a_source_built_binary_is_listed(
 
 
 def test_the_stage_two_list_maps_each_package_to_its_label():
-    # FR-12: what a later root needs on :1, build-only packages on :1-devel.
+    # what a later root needs on :1, build-only packages on :1-devel.
     # A package on the wrong label cannot be taken back
     with open(os.path.join(HERE, "toolchain-stage2.txt")) as f:
         listed = source_state.read_stage_list(f.read(), "2")

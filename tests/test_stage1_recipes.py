@@ -1,7 +1,7 @@
 """recipes/{m4,gmp,mpfr,libmpc,tcl,expect,dejagnu,binutils,bison,
 glibc,gcc}/*.recipe: the
-pinned sources and the builds of the stage-1 toolchain (tasks 12.4, 13.1 to
-13.3), and of the packages stage 2 rebuilds with it (task 14.1).
+pinned sources and the builds of the stage-1 toolchain, and of the
+packages stage 2 rebuilds with it.
 One table, one test per rule; PROFILE says where a package differs."""
 import hashlib
 import os
@@ -88,7 +88,7 @@ PINNED = {
                "https://ftp.gnu.org/gnu/mpc/mpc-%(version)s.tar.xz",
                ["gmp:devel", "gmp:devellib", "gmp:lib", "mpfr:devel",
                 "mpfr:devellib", "mpfr:lib"]),
-    # no capsule has tcl, expect or dejagnu (PRD FR-9): the testsuite of
+    # no capsule has tcl, expect or dejagnu: the testsuite of
     # binutils runs under their runtest.  Each is built from the stage-1
     # components of the one before; zlib-ng-compat is the source build on
     # localhost@bootstrap:fc45
@@ -110,7 +110,7 @@ PINNED = {
                  "https://ftp.gnu.org/gnu/binutils/binutils-%(version)s.tar.xz",
                  ["dejagnu:runtime", "dejagnu:data", "expect:runtime",
                   "expect:lib", "tcl:runtime", "tcl:lib", "tcl:data"] + ZLIB),
-    # glibc's configure needs bison (FR-10: no capsule has it, so it is built
+    # glibc's configure needs bison (no capsule has it, so it is built
     # from source first); bison runs m4 by path
     "bison": ("3.8.2",
               "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2",
@@ -151,7 +151,7 @@ NEW = ["tcl", "expect", "dejagnu", "binutils"]
 #            not `make check` (and what it runs before the install)
 #   static   True when the package has no --disable-static
 FEDORA = "https://src.fedoraproject.org/rpms/%s/raw/%%(fedora_commit)s/f/%s"
-# the seven stage 2 compiles add check-branch-protection.sh (task 16.1); gmp
+# the seven stage 2 compiles add check-branch-protection.sh; gmp
 # also its local patch
 BP = "check-branch-protection.sh"
 EXCEPTIONS = "branch-protection-exceptions.txt"
@@ -378,7 +378,7 @@ def test_gmp_provides_the_rpm_name_capsules_require():
     assert "r.Provides('rpm: gmp[aarch-64]', '%(libdir)s/libgmp.so.10.5.0')" in code
 
 
-# ---- tcl, expect, dejagnu, binutils (task 13.1) ----
+# ---- tcl, expect, dejagnu, binutils ----
 
 PATCHED = [n for n in NEW if prof(n, "fedora")]
 LOCAL = [n for n in NAMES if prof(n, "local")]
@@ -661,7 +661,7 @@ def test_binutils_provides_the_rpm_name_the_gcc_capsule_requires():
     assert ("Provides", ("rpm: binutils", "%(bindir)s/ld.bfd"), {}) in calls
 
 
-# ---- bison (task 13.2, part A) ----
+# ---- bison ----
 
 def test_bison_requires_m4_at_run_time_and_drops_yacc_like_fedora():
     # bison runs m4 by path: a chroot with bison must hold m4
@@ -681,7 +681,7 @@ def test_bison_check_failure_prints_the_failed_test_logs_and_fails_the_cook():
     assert step[0].rstrip().endswith("false; }")
 
 
-# ---- glibc (task 13.2, part B) ----
+# ---- glibc ----
 
 LOADER = "/usr/lib/ld-linux-aarch64.so.1"
 
@@ -870,7 +870,7 @@ def test_glibc_soname_provides_are_checked_against_the_built_libraries():
         assert "%s:%s\\n" % (soname, versions) in t.replace("\n", "\\n")
 
 
-# ---- gcc (task 13.3) ----
+# ---- gcc ----
 
 def gcc_step(mark):
     return only_run(mark, "gcc")
@@ -1165,7 +1165,7 @@ def test_gcc_ships_the_licence_texts():
                          "COPYING3.LIB"}
 
 
-# ---- branch protection: BTI, PAC and GCS (task 16.1) ----
+# ---- branch protection: BTI, PAC and GCS ----
 
 def step_index(name, mark):
     found = [i for i, (n, a, _) in enumerate(recorded(name)[2])
