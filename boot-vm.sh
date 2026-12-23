@@ -16,7 +16,8 @@
 #   TIMEOUT (300)                   seconds to the selftest line
 #   EXPECTED (manifest lines + 2)   test override of the expected count only
 #   POLL (1)  SHUTDOWN_WAIT (60)  KILL_GRACE (5)   seconds
-#   QEMU (qemu-system-aarch64)  EDK2_CODE  EDK2_VARS   qemu runner
+#   QEMU (qemu-system-aarch64)  QEMU_SHARE (/opt/homebrew/share/qemu)
+#   EDK2_CODE  EDK2_VARS (from QEMU_SHARE)             qemu runner
 #   LIMACTL (limactl)  LIMA_HOME (~/.lima)  LIMA_MODE (full|plain)  lima runner
 set -euo pipefail
 
@@ -29,8 +30,14 @@ POLL=${POLL:-1}
 SHUTDOWN_WAIT=${SHUTDOWN_WAIT:-60}
 KILL_GRACE=${KILL_GRACE:-5}
 QEMU=${QEMU:-qemu-system-aarch64}
-EDK2_CODE=${EDK2_CODE:-/opt/homebrew/share/qemu/edk2-aarch64-code.fd}
-EDK2_VARS=${EDK2_VARS:-/opt/homebrew/share/qemu/edk2-arm-vars.fd}
+QEMU_SHARE=${QEMU_SHARE:-/opt/homebrew/share/qemu}
+EDK2_CODE=${EDK2_CODE:-$QEMU_SHARE/edk2-aarch64-code.fd}
+if [ -z "${EDK2_VARS:-}" ]; then
+    EDK2_VARS=$QEMU_SHARE/edk2-aarch64-vars.fd
+    # its name before qemu 11.2
+    [ -f "$EDK2_VARS" ] || [ ! -f "$QEMU_SHARE/edk2-arm-vars.fd" ] ||
+        EDK2_VARS=$QEMU_SHARE/edk2-arm-vars.fd
+fi
 LIMACTL=${LIMACTL:-limactl}
 
 usage() { echo "usage: $0 qemu|lima IMAGE" >&2; exit 2; }

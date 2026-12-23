@@ -145,3 +145,24 @@ def test_cli_failed_units(tmp_path):
     assert cli("failed-units", str(log)).stdout == "unknown\n"
     log.write_text("bootstrap-selftest: failed units: none\n")
     assert cli("failed-units", str(log)).stdout == "none\n"
+
+
+@pytest.mark.parametrize("prefix", [
+    "\x1bP+q6E616D65\x1b\\",            # terminal query of a login shell, seen in a boot
+    "\x1b[6n", "\x1b[0;32m", "\x1b]0;title\x07", "\x1b]0;title\x1b\\",
+])
+def test_terminal_control_before_the_result_is_ignored(prefix):
+    v = bc.decide(prefix + "BOOTSTRAP-SELFTEST OK troves=225\r\n", 225)
+    assert (v.verdict, v.troves) == ("ok", 225)
+    v = bc.decide(prefix + "BOOTSTRAP-SELFTEST FAIL no db\r\n", 225)
+    assert v.verdict == "fail"
+    assert bc.failed_units(
+        prefix + "bootstrap-selftest: failed units: a.service\n") == ["a.service"]
+
+
+def test_an_open_control_string_does_not_swallow_later_lines():
+    log = "\x1bP+q6E61\nBOOTSTRAP-SELFTEST FAIL no db\nx\x1b\\\n"
+    assert bc.decide(log, 225).verdict == "fail"
+    # text before the result still disqualifies the line
+    assert bc.decide("\x1b[0mx BOOTSTRAP-SELFTEST OK troves=225\n",
+                             225).verdict == "none"

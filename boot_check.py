@@ -30,8 +30,14 @@ class BootError(Exception):
     pass
 
 
+# terminal control a login shell or systemd may write in front of a line: control
+# strings (DCS, OSC; within one line, up to BEL or ST), then CSI sequences
+CONTROL_RE = re.compile(r"\x1b[P\]][^\x07\x1b\n]*(?:\x07|\x1b\\)"
+                        r"|\x1b\[[0-?]*[ -/]*[@-~]")
+
+
 def _lines(text):
-    return text.replace("\r", "").split("\n")
+    return CONTROL_RE.sub("", text.replace("\r", "")).split("\n")
 
 
 def decide(text, expected):

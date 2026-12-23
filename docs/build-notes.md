@@ -658,7 +658,7 @@ capsules) plus the `conary` trove and `group-bootstrap`. It is never hard-coded
 line, count mismatch, duplicate line, qemu exited without a line, no poweroff,
 `limactl start` failed; 2 usage; 124 timeout (`TIMEOUT`, default 300 s).
 Other variables: `WORK`, `POLL`, `SHUTDOWN_WAIT`, `KILL_GRACE`, `QEMU`,
-`EDK2_CODE`, `EDK2_VARS`, `LIMACTL`, `LIMA_HOME`, `LIMA_MODE` (`full` default, or
+`QEMU_SHARE`, `EDK2_CODE`, `EDK2_VARS`, `LIMACTL`, `LIMA_HOME`, `LIMA_MODE` (`full` default, or
 `plain`).
 
 **The selftest.** `make-image.sh` writes, into staging only (not an RPM, and
@@ -697,12 +697,14 @@ else. A later QEMU run that attaches a cidata seed still powers off, unlike
 a "no cidata device" rule.
 
 **qemu runner.** `qemu-system-aarch64 -M virt -accel hvf -cpu host -m 2G`, edk2
-code (read only) and a per-run copy of `edk2-arm-vars.fd` as pflash, the clone as
+code (read only) and a per-run copy of `edk2-aarch64-vars.fd` (`edk2-arm-vars.fd`
+before qemu 11.2) as pflash, the clone as
 a virtio disk, `-nic user,model=virtio-net-pci` always (no stalls waiting for a
 link), `-display none -monitor none -serial file:work/boot-qemu.log`, started in
 the background with stdin from `/dev/null` (macOS has no `timeout`; a
 `-serial stdio` job can stop on SIGTTIN). The script polls the log once a
-second with `boot_check.py check` (CR stripped, only a whole line
+second with `boot_check.py check` (CR and terminal control sequences stripped,
+only a whole line
 `BOOTSTRAP-SELFTEST (OK troves=<n>|FAIL <reason>)` counts, exactly one),
 then waits up to 60 s for qemu to exit by itself, which is the proof of the
 poweroff, and checks the log once more for a late duplicate. A trap stops qemu
@@ -810,11 +812,12 @@ from the checkout, the boot stages on the host.
 | 2 | `recipes` | `devenv/run python3 /distro/make-capsules.py /distro/work` |
 | 3 | `repo` | `devenv/run bash /distro/commit-capsules.sh /distro/work` |
 | 4 | `conary` | `devenv/run bash /distro/commit-conary.sh /distro/work`, then `check-conary.sh` |
-| 5 | `group` | `devenv/run bash /distro/commit-group.sh /distro/work` |
-| 6 | `root` | `devenv/run --root bash /distro/install-root.sh /distro/work --force` |
-| 7 | `image` | `devenv/run --root bash /distro/make-image.sh` |
-| 8 | `boot-qemu` | `./boot-vm.sh qemu work/image.raw` |
-| 9 | `boot-lima` | `./boot-vm.sh lima work/image.raw` |
+| 5 | `source` | `devenv/run bash /distro/commit-tools.sh /distro/work`, then `devenv/run-rmake --root bash /distro/build-source.sh /distro/work` |
+| 6 | `group` | `devenv/run bash /distro/commit-group.sh /distro/work` |
+| 7 | `root` | `devenv/run --root bash /distro/install-root.sh /distro/work --force` |
+| 8 | `image` | `devenv/run --root bash /distro/make-image.sh` |
+| 9 | `boot-qemu` | `./boot-vm.sh qemu work/image.raw` |
+| 10 | `boot-lima` | `./boot-vm.sh lima work/image.raw` |
 
 Output: `PASS <stage> (<s>s)` per stage; the first failure prints
 `FAIL <stage> (rc=N)`, the last 40 log lines and the log path, runs nothing
@@ -827,8 +830,8 @@ argument or `--from` with `--only` is a usage error (exit 2). Logs are
 ### Hosted repository mode
 
 `--repo hosted` (or `REPO_MODE=hosted`; the flag wins; the default is `local`,
-any other value is a usage error, exit 2) runs the `repo`, `conary`, `group` and
-`root` stages against the repository VM of `repo-vm.sh` instead of a local
+any other value is a usage error, exit 2) runs the `repo`, `conary`, `source`,
+`group` and `root` stages against the repository VM of `repo-vm.sh` instead of a local
 server. Local mode is unchanged.
 
     ./repo-vm.sh up                     # once; work/repo-vm/ca.crt and admin-password appear
@@ -839,7 +842,7 @@ server. Local mode is unchanged.
   `https://host[:port]/path`, else exit 2. The certificate covers
   `host.docker.internal`, `localhost` and `127.0.0.1` only; another host name
   fails TLS verification (which is never switched off).
-- When one of those four stages is in range, `work/repo-vm/ca.crt` and
+- When one of those five stages is in range, `work/repo-vm/ca.crt` and
   `work/repo-vm/admin-password` must exist and be non-empty (exit 2 naming the
   file and `repo-vm.sh up`). The host only tests that they exist.
 - devenv/run passes no environment, so those stages are run as
@@ -880,7 +883,7 @@ always passes `--force`, `image` resets its work directory.
 `recipes`, `conary`, `group-bootstrap`, `image.raw*`, `image.env*`,
 `boot-*.log`, `lima-*.yaml`, `boot-lima-list-*.txt` and `proof`, and
 (`devenv/run --root`) `/build/bootstrap`, `/build/image-work` and
-`/build/image.raw`. `/build/root` is reset by stage 6. The dnf cache under
+`/build/image.raw`. `/build/root` is reset by the `root` stage. The dnf cache under
 `/build` is a cache and is kept. Other files in `work/` are never touched.
 It refuses to run unless `WORK` is this directory's `work/`.
 
@@ -1237,6 +1240,43 @@ reads it with `conary showcs --troves` (an `:rpm` component) and
 commit it checks the label the same way (`rq NAME --troves` and a changeset of
 the label's trove). A hit is fatal; so is a trove list that is empty, which
 would prove nothing.
+
+#### The bootstrap, in order
+
+All commands run from the conary checkout, against the hosted repository
+(`repo-vm.sh up`). Each package gets a dry run before its source is committed,
+and a package that is current is skipped. A package on a label cannot be taken
+back.
+
+| Step | Command | Built by | Result |
+|---|---|---|---|
+| 1 | `devenv/run env REPO_MODE=hosted bash /distro/commit-tools.sh /distro/work` | conary | conary and conary-policy on `:tools` |
+| 2 | `STAGE=1` | the Fedora capsules of fc45 and fc45-devel | `toolchain-stage1.txt` on `:1-stage1` |
+| 3 | `STAGE=1 STAGE1_REBUILD=gcc` | the first stage-1 gcc | gcc again on `:1-stage1`, with branch protection |
+| 4 | `STAGE=2` | the toolchain on `:1-stage1` | `toolchain-stage2.txt` on `:1` and `:1-devel` |
+
+Steps 2 to 4 are this command with the settings of the table:
+
+    devenv/run-rmake --root env REPO_MODE=hosted SETTINGS \
+        RMAKE_BUILD_TIMEOUT=14400 bash /distro/build-source.sh /distro/work
+
+With `DRY_RUN_ONLY=NAME` added it builds one package and commits nothing.
+
+Stage 1, and why in this order: kernel-headers (glibc needs them); m4 (gmp's
+build requirement); gmp, mpfr, libmpc (gcc's libraries, each on the one before);
+tcl, expect, dejagnu (binutils' testsuite runs under `runtest`); binutils; bison
+(glibc's build requirement); glibc; gcc, against the glibc and binutils of the
+stage. Stage 2 is the same order without tcl, expect, dejagnu and bison, which
+stay on `:1-stage1`.
+
+This is how the labels were made, except that the first `STAGE=2` run came
+before step 3 and was repeated after it, which gave the seven compiled packages
+their second source count. Step 2 no longer runs as it stands: stage 1 is frozen
+(above), and its recipes are Warren commit `308a258`.
+
+The testsuite results of each package are in its section below, both stages side
+by side in the stage 2 section, and the counts after the rebuild under "Branch
+protection".
 
 #### kernel-headers (first package of stage 1)
 
@@ -2178,9 +2218,11 @@ Makefile; the build log has no result per test. No failure is outside an expecte
 label path `:1 :1-devel fc45` resolves all eight. The real install of them
 into an empty root failed with `FileNotFoundError` in conary's `tmpDir` in three
 of three runs, and worked with `threaded False` in the conary configuration. The
-probable cause, not traced further, is a race in conary: it calls `chroot()` in
-the process while its download thread creates temporary files. The defect is in
-conary, not in these troves, and is not fixed here. `conary update` still exits
+cause was in conary: rpm calls `chroot()` for the whole process while it
+installs a capsule, and conary's download thread then lost its temporary
+directory. Fixed in conary `edfa8476b` (2026-12-23): the thread has a root of its
+own, and where the kernel or the container refuses that (`devenv/run`), such an
+install runs without threads. `conary update` still exits
 1 with the one line `/sbin/ldconfig is not available`.
 
 ### Self-hosting proof (2026-12-23)
@@ -2312,6 +2354,39 @@ recreated as the invoking user.
 Trove lists of all eight labels, before and after: only `localhost@rmake:e2e`
 (hello 1.0-38 and 1.0-39) and `localhost@rmake:support`
 (conary `2.5.9_git5ae10fcda5e0`, because the conary checkout had moved) differ.
+
+### The boot proof with the toolchain on its labels (2026-12-23)
+
+US-007: the bootable system still holds the fc45 capsules and none of the
+source-built toolchain. Only stages that commit nothing were run:
+
+    ./run-proof.sh --repo hosted --from root
+
+| Stage | Result |
+|---|---|
+| `root` | `group-bootstrap=fc45_1af4f4bbd959-1-1` installed in an empty root, 225 troves, all 5 checks passed (66 s) |
+| `image` | all checks passed (201 s) |
+| `boot-qemu` | `OK troves=225`, no failed unit, powered off by itself (110 s) |
+| `boot-lima` | `OK troves=225`, `conary query` lists 225, no failed unit (22 s) |
+
+`check-conary.sh` passed as well. The version lists of the eight labels were the
+same before and after `root`, `image` and `check-conary.sh`; the boots do not
+use the repository. Not run: `repo`, `conary`, `source` and `group`, which can
+commit, and `fetch` and `recipes`, which would move the manifest to newer Fedora
+packages than the group holds.
+
+What the runs showed:
+
+- qemu 11.2 renamed `edk2-arm-vars.fd`; `boot-vm.sh` takes either name.
+- A login shell on the serial console can write a terminal query in front of the
+  result line, which hid it in one of five qemu boots. `boot_check.py` now
+  strips terminal control sequences.
+- The qemu boots took 49 to 106 s to the result line instead of 12 to 14 s. qemu
+  writes the serial log one byte at a time, and on a host with a busy disk each
+  write took 0.4 to 1 ms. One boot had not powered off after the 60 s allowed;
+  `SHUTDOWN_WAIT=180` was set for the last run.
+- In one Lima boot cloud-init started before the D-Bus broker and logged `Failed
+  to set the hostname`. The next boots did not.
 
 ## The devel label (commit-devel.sh)
 

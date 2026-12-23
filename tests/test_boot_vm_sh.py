@@ -20,6 +20,7 @@ QEMU_STUB = r"""#!/bin/bash
 echo "$@" > "$STUB_DIR/qemu.args"
 echo $$ > "$STUB_DIR/qemu.pid"
 for a in "$@"; do case $a in file:*) serial=${a#file:} ;; esac; done
+for a in "$@"; do case $a in if=pflash,format=raw,file=*) cp "${a##*file=}" "$STUB_DIR/vars.seen" ;; esac; done
 cat "$STUB_CONSOLE" >> "$serial"
 case ${STUB_MODE:-exit} in
     exit) exit 0 ;;
@@ -183,6 +184,29 @@ def test_qemu_arguments(env):
     m = re.search(r"if=pflash,format=raw,file=(\S+)", args)
     assert m and m.group(1) != env["EDK2_VARS"] and m.group(1).startswith(env["WORK"])
     assert open(env["EDK2_VARS"], "rb").read() == b"VARS"
+
+
+@pytest.mark.parametrize("names,used", [
+    (["edk2-aarch64-vars.fd"], "edk2-aarch64-vars.fd"),    # qemu 11.2
+    (["edk2-arm-vars.fd"], "edk2-arm-vars.fd"),            # before
+    (["edk2-aarch64-vars.fd", "edk2-arm-vars.fd"], "edk2-aarch64-vars.fd"),
+    ([], None),
+])
+def test_qemu_vars_template_by_either_name(env, tmp_path, names, used):
+    share = tmp_path / "share"
+    share.mkdir()
+    for n in names:
+        (share / n).write_bytes(n.encode())
+    del env["EDK2_VARS"]
+    env["QEMU_SHARE"] = str(share)
+    r = boot(env, "qemu")
+    if used is None:
+        assert r.returncode == 1
+        assert "no firmware vars template " + str(share) in r.stderr
+    else:
+        assert r.returncode == 0, r.stdout + r.stderr
+        seen = os.path.join(env["STUB_DIR"], "vars.seen")
+        assert open(seen, "rb").read() == used.encode()
 
 
 def test_qemu_fail_line_exits_1_and_kills_qemu(env):
