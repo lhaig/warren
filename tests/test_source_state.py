@@ -490,6 +490,85 @@ def test_toolchain_check_command_takes_the_allowance(tmp_path):
     assert source_state.main(cmd + ["--allow", "glibc"]) == 1
 
 
+# ---- --require-label: the toolchain of the given labels only (task 14.2) ----
+
+STAGE2_LABELS = ("localhost@warren:1", "localhost@warren:1-devel")
+STAGE2_TOOLCHAIN = (
+    "gcc:runtime=localhost@warren:1/16.2.0-2-1\n"
+    "binutils:runtime=localhost@warren:1-devel/2.47-2-1\n"
+    "libxcrypt=localhost@bootstrap:fc45/4.5.2-1-1\n"
+    "tcl:lib=localhost@warren:1-stage1/8.6-1-1\n"
+    "make=localhost@bootstrap:fc45-devel/4.4-1-1\n")
+
+
+def test_required_labels_take_the_toolchain_of_those_labels():
+    source_state.check_toolchain_troves(
+        STAGE2_TOOLCHAIN, allow=("libxcrypt",), require=STAGE2_LABELS)
+    # without the option a stage-1 trove is still required
+    with pytest.raises(ValueError, match="no toolchain trove of "
+                                         "localhost@warren:1-stage1"):
+        source_state.check_toolchain_troves(STAGE2_TOOLCHAIN,
+                                            allow=("libxcrypt",))
+
+
+@pytest.mark.parametrize("line", [
+    "glibc:lib=localhost@warren:1-stage1/2.44-1-1",
+    "gmp:lib=localhost@warren:tools/6.3.0-1-1",
+    "cpp=localhost@other:1/16.2.0-1-1",
+    "libgcc=localhost@bootstrap:fc45/16.2.1-1-1",
+    "libxcrypt-devel=localhost@bootstrap:fc45-devel/4.5.2-1-1"])
+def test_required_labels_refuse_a_toolchain_trove_of_any_other(line):
+    with pytest.raises(ValueError) as exc:
+        source_state.check_toolchain_troves(
+            STAGE2_TOOLCHAIN + line + "\n", allow=("libxcrypt",),
+            require=STAGE2_LABELS)
+    assert line.rsplit("/", 1)[0] in str(exc.value)
+
+
+def test_required_labels_need_one_toolchain_trove_of_them():
+    with pytest.raises(ValueError, match="no toolchain trove of"):
+        source_state.check_toolchain_troves(
+            "make=localhost@bootstrap:fc45-devel/4.4-1-1\n",
+            require=STAGE2_LABELS)
+
+
+def test_toolchain_check_command_takes_required_labels(tmp_path, capsys):
+    f = tmp_path / "troves"
+    f.write_text(STAGE2_TOOLCHAIN)
+    cmd = ["refuse-toolchain-capsules", str(f), "--allow", "libxcrypt"]
+    assert source_state.main(cmd) == 1
+    both = ["--require-label", STAGE2_LABELS[0],
+            "--require-label", STAGE2_LABELS[1]]
+    assert source_state.main(cmd + both) == 0
+    assert source_state.main(cmd + both[:2]) == 1
+    assert "binutils:runtime=localhost@warren:1-devel" in capsys.readouterr().err
+    assert source_state.main(cmd + ["--require-label"]) == 2
+    assert source_state.main(cmd + ["--requires", STAGE2_LABELS[0]]) == 2
+
+
+def test_toolchain_troves_names_each_build_once(tmp_path, capsys):
+    text = ("[10:00:00] installing 1 of 1:\n"
+            "    gcc:lib=localhost@warren:1/16.2.0-2-1[is: aarch64]\n"
+            "    gcc:devel=localhost@warren:1/16.2.0-2-1[is: aarch64]\n"
+            "    glibc=/localhost@warren:1-stage1/2.44-1-1\n"
+            "    glibc:lib=localhost@warren:1/2.44-2-1[is: aarch64]\n"
+            "    make=localhost@bootstrap:fc45-devel/4.4-1-1\n"
+            "    Erase binutils=localhost@bootstrap:fc45/2.47-1-1\n")
+    f = tmp_path / "troves"
+    f.write_text(text)
+    assert source_state.main(["toolchain-troves", str(f)]) == 0
+    assert capsys.readouterr().out == (
+        "gcc=localhost@warren:1/16.2.0-2-1\n"
+        "glibc=localhost@warren:1-stage1/2.44-1-1\n"
+        "glibc=localhost@warren:1/2.44-2-1\n")
+
+
+def test_toolchain_troves_of_nothing_is_an_error(tmp_path):
+    f = tmp_path / "troves"
+    f.write_text("make=localhost@bootstrap:fc45-devel/4.4-1-1\n")
+    assert source_state.main(["toolchain-troves", str(f)]) == 1
+
+
 @pytest.mark.parametrize("troves, said", [
     ("gmp=6.3.0-2-1\n  gmp:lib=6.3.0-2-1\n", "yes"),
     ("gmp=6.3.0-1-1\n  gmp:rpm=6.3.0-1-1\n", "no"),

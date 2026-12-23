@@ -55,6 +55,7 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
 - `build-source.sh WORKDIR`, `commit-source.sh`, `lib/rmake.sh`, `source_state.py`, `source-built.txt`: the `source` stage, zlib-ng-compat built from source by rMake (below).
 - `commit-devel.sh WORKDIR`, `devel/manifest-devel.tsv`: the toolchain and cmake capsules on `localhost@bootstrap:fc45-devel` (below).
 - `run-proof.sh`: the whole proof in one command, on the macOS host (below).
+- `compare_stages.py ROOT_A ROOT_B`: compare two installed roots of one package (below, "Self-hosting proof").
 - `tests/`: pytest tests (`-m "not slow"` skips the ones that start a server).
 
 ## Manifest
@@ -2181,6 +2182,136 @@ probable cause, not traced further, is a race in conary: it calls `chroot()` in
 the process while its download thread creates temporary files. The defect is in
 conary, not in these troves, and is not fixed here. `conary update` still exits
 1 with the one line `/sbin/ldconfig is not available`.
+
+### Self-hosting proof (2026-12-23)
+
+Criteria 3 and 4 of US-006: stage 1 against stage 2, and rMake building C with
+`:1` and `:1-devel` in place of `fc45-devel`. Nothing was committed to a Warren
+or bootstrap label.
+
+#### Method (compare_stages.py)
+
+`compare_stages.py ROOT_A ROOT_B` compares two installed roots of one package:
+file list, type, mode, link target and contents (not owners or times). Files
+with equal bytes are equal. ELF files and ar members that differ are compared
+section by section, with the program headers, after removing only what its
+header names; each removal is listed with the files where it hid a difference.
+Moved section offsets are named as `layout`; a non-zero byte outside every
+section, or a byte difference none of these explains, is a difference. Symbol
+tables are removed from linked programs and libraries only. A missing tool, an
+unreadable file or an empty root is exit 2, never a match.
+
+The roots are scratch roots filled with `conary update NAME:COMP=LABEL/VERSION
+--no-deps --root R` for every component (`threaded False`), with
+`var/lib/conarydb` and `var/log/conary` excluded. The root's trove list is
+checked against the request, not conary's exit status.
+
+#### gcc: 1-stage1 16.2.0-2-1 against :1 16.2.0-2-1
+
+All eight components, 1726 paths: 1707 identical, 17 equal after normalisation,
+2 different.
+
+| Difference | Files | Cause |
+|---|---|---|
+| ar member date | 15 static libraries | binutils is configured with `--enable-deterministic-archives=no` |
+| `.note.gnu.build-id` | `cc1`, `cc1plus` | a hash of the file, so it follows the next row |
+| 16 bytes of `.rodata`: `executable_checksum` | `cc1`, `cc1plus` | below |
+| contents | `gcc-16.2.0-log.bz2`, `-xml.bz2` (`:debuginfo`) | the cook's own logs: label, hostname, times, `/proc` maps addresses and inodes, and which 1-stage1 gcc count compiled it (1-1 for stage 1, 2-1 for `:1`) |
+
+The two build logs are the only paths reported (exit 1). They are records of the
+cook, not binaries.
+
+`executable_checksum` is located by symbol (cc1 `0x21bcb90`, cc1plus
+`0x2414e30`); all 16 bytes differ and no other byte of `.rodata` does.
+`gcc/genchecksum.cc` is an MD5 of its input files from byte 16 on.
+`c/Make-lang.in` and `cp/Make-lang.in` give it the front-end objects,
+`libbackend.a`, `libcommon-target.a`, `libcommon.a` and the other library
+archives (stage 3 copies stage 2's result). gcc's `AR_FLAGS = rc` has no `D`,
+and this `ar` records dates by default. Experiment: genchecksum built from the
+tarball, run over an archive made by the `:1-devel` `ar` from the same two
+objects 2 s apart, gave two different sums with `rc` and the same sum with
+`rcD`. So the checksum differs between any two builds, whatever the host
+compiler.
+
+#### binutils: direct comparison proves nothing
+
+`1-stage1` 2.47-1-1 was built by the Fedora gcc 16.2.1, without branch
+protection and unstripped; `:1-devel` 2.47-2-1 by the Warren gcc, marked and
+stripped. 569 paths: 540 identical, 29 different (16 programs, 5 shared
+libraries, `libdep.so`, the members of 5 archives, 2 build logs). `as` is
+3619104 bytes against 1321144, `.text` 0x4c00c against 0x4eb3c; `ld.bfd`
+5747616 against 2784744, `.text` 0x610e4 against 0x64168.
+
+**Criterion 3 of US-006 is therefore met for binutils by a fixed point, not by
+equality with stage 1.**
+
+#### Fixed-point builds
+
+A throwaway copy of the Warren tree in the container, never the working tree:
+
+- stage-2 install label path: tools, `:1`, `:1-devel`, `1-stage1`, `fc45`,
+  `fc45-devel`;
+- stage-2 build labels: `localhost@warren:fixedpoint-none`, which holds
+  nothing, so that the recipe counts as new and gets a dry run;
+- the root check with `--require-label` for `:1` and `:1-devel`;
+- both commit calls replaced by `die`.
+
+Run as `STAGE=2 DRY_RUN_ONLY=NAME KEEP_DRY_CHANGESET=FILE build-source.sh`.
+Both chroots had gcc and glibc from `:1`, binutils from `:1-devel`, no
+toolchain trove of `1-stage1`, `gcc`, `as` and `ld` of those versions, and the
+`libc.so.6` of `:1` (sha256
+`5d33a68eb683dc0386613850c96c51e8fe82508338ddd6b31743f108ca4cc4e1`). m4 took
+105 s, binutils 294 s. The changeset was installed without `:debuginfo` and
+compared with the `:1-devel` package:
+
+| Package | Paths | Identical | Equal after normalisation | Different |
+|---|---|---|---|---|
+| m4 1.4.21-2-1 | 107 | 106 | 1 | 0 |
+| binutils 2.47-2-1 | 564 | 543 | 21 | 0 |
+
+The normalisations: ar member date (5 archives of binutils);
+`.note.gnu.build-id` and `.comment` (16 programs of binutils, `m4`). The label's
+programs carry `GCC: (GNU) 16.2.1 20261029 (Red Hat 16.2.1-3)` and
+`GCC: (GNU) 16.2.0`, the new ones only the second: the label's packages were
+linked with `1-stage1`'s crt objects, which the Fedora gcc compiled. No code,
+data, dynamic section or other note differs. The binutils testsuite counts are
+those of the label build (1248, 2271 with 4 listed failures, 283).
+
+#### rMake's e2e with Warren's toolchain
+
+`E2E_TOOLCHAIN=warren` (rMake `rmake_test/e2e/driver.sh`, hosted mode only)
+puts `:1` and `:1-devel` before `fc45` and `fc45-devel` and builds
+`hello-warren.recipe`, which names components as the stage-2 recipes do.
+`source_state.py refuse-toolchain-capsules --require-label` refuses a toolchain
+trove of any other label (libxcrypt's fc45 capsule excepted), before the
+commit. 23 tests passed on the first run (89 s), hello 1.0-38-1. The chroot's
+280 troves held these toolchain builds, one of each:
+
+| Trove | From |
+|---|---|
+| gcc (with cpp) 16.2.0-2-1 | `localhost@warren:1` |
+| glibc 2.44-2-1 | `localhost@warren:1` |
+| gmp 6.3.0-2-1, mpfr 4.2.2-2-1 | `localhost@warren:1` |
+| binutils 2.47-2-1, libmpc 1.4.1-2-1 | `localhost@warren:1-devel` |
+| kernel-headers 7.3.3-1-1 | `localhost@warren:1-devel` |
+| libxcrypt 4.5.2-1-1 (runtime capsule, for python3 and coreutils) | `localhost@bootstrap:fc45` |
+
+No trove of `1-stage1`; make, patch, tar and the like from `fc45-devel`. The
+committed hello, installed with `:1`'s `glibc:lib` into a scratch root, printed
+`hello from rmake` there and is marked BTI, PAC and GCS. GCS is checked only
+statically: this CPU has no GCS. The password, TLS, wrong-CA and unchanged-label
+checks ran in this mode too, and every version on the four `localhost@warren:`
+labels was the same before and after.
+
+Then the default hosted mode once (19 passed, 4 Warren-only skipped, hello
+1.0-39-1) and the local e2e once (8 passed). Two hello counts in all. The first
+start of the day stopped before any repository access, because
+`/build/rmake-e2e` did not exist and the driver creates it as root; it was
+recreated as the invoking user.
+
+Trove lists of all eight labels, before and after: only `localhost@rmake:e2e`
+(hello 1.0-38 and 1.0-39) and `localhost@rmake:support`
+(conary `2.5.9_git5ae10fcda5e0`, because the conary checkout had moved) differ.
 
 ## The devel label (commit-devel.sh)
 
