@@ -2401,3 +2401,161 @@ that is on fc45, checks every rpm against its sha256 and Fedora's signature befo
 the first commit (a capsule on a label cannot be removed), then runs
 `make-capsules.py` and `commit-capsules.sh` and verifies that the label holds
 exactly the manifest. rMake's `prep-hosted-toolchain.sh` is a wrapper around it.
+
+## How Conary calls tag handlers (tests/test_tag_handler_calls.py)
+
+The service handlers (sysusers, tmpfiles, units) depend on what Conary tells a
+tag handler. These tests settle it with the real client: `tests/scratch_conary.py`
+builds an in-process scratch repository (no server, no port, no real label),
+cooks small packages into it and installs them into scratch roots. The handler
+(`tests/fixtures/tag-calls-handler.sh`) only logs its arguments, each file it is
+given and whether that file is on disk. A call that fails is only reported by
+Conary and the update goes on, so every test also requires that nothing was
+reported.
+
+Rollback logs are only faithful as root. Without root the installed files belong
+to the caller, Conary sees local changes and calls the handlers a second time;
+those tests skip. From the conary checkout:
+
+    devenv/run sh -c 'cd /distro && python3 -m pytest -q -p no:cacheprovider tests/test_tag_handler_calls.py'
+    ...............sssss                                                     [100%]
+    15 passed, 5 skipped in 3.56s
+
+    DEVENV_ROOT=1 devenv/run sh -c 'cd /distro && python3 -m pytest -q -p no:cacheprovider tests/test_tag_handler_calls.py'
+    ....................                                                     [100%]
+    20 passed in 3.39s
+
+The handler package here serves two tags from one file, both with
+`datasource multitag`: `unit` for unit files and `unit-program` for a daemon's
+binary. The service package sets them with `r.TagSpec('unit', ...)` and
+`r.TagSpec('unit-program', '/usr/sbin/d')`.
+
+| Action | Calls, in order |
+|---|---|
+| First install, handler already installed | `files preupdate` (files absent), `files update` (present) |
+| Update | `files preupdate` (present), `files update`; changed files only, a mode change counts |
+| Update that renames unit b to c | `files preupdate` (c absent), `files preremove` b, `files update`, `files remove` b |
+| Another package takes over the same paths | `files preupdate` (present), `files update`; no remove |
+| Removal, or rollback of an install | `files preremove` (present), `files remove` (absent) |
+| Rollback of an update | as an update |
+| Rollback of a removal | as a first install |
+| Handler and service in one job | `handler update` with every file; no `files preupdate` |
+| Handler installed after the service, or installed again (also by rollback) | `handler update` with every file |
+| Handler package updated alone | `handler update` with every file of ONE of its two tags |
+| Handler and service updated in one job | `files preupdate` (every changed file), `handler update` (one tag, every file), `files update` (changed files of the other tag) |
+| Handler removed, with or without the service | `handler preremove` with every file; no `files preremove` or `files remove` |
+
+### First install or update
+
+`files update` is the same call for both. `files preupdate` runs on a first
+install too, with the unit not yet on disk:
+
+    CALL files preupdate
+      tags unit
+      /usr/lib/systemd/system/a.service absent
+    CALL files update
+      tags unit
+      /usr/lib/systemd/system/a.service present
+
+and on an update with the unit present:
+
+    CALL files preupdate
+      tags unit
+      /usr/lib/systemd/system/a.service present
+
+It is not enough alone. In the same job as the handler package there is only
+this, the same as for a handler update years later:
+
+    CALL handler update
+      tags unit
+      /usr/lib/systemd/system/a.service present
+
+**Chosen: a list of known units, kept by the handler outside the package** (for
+example below `/var/lib`):
+
+- `files preupdate` records a unit that is on disk and not listed (one that was
+  there before, for instance from a capsule). It gets no preset.
+- `files update` and `handler update` apply the preset to an unlisted unit and
+  record it.
+- `files remove` drops the entry, if the file is really gone.
+- `handler preremove` keeps the list, so installing the handler again does not
+  apply presets again.
+
+Since `handler update` lists unchanged files, a handler must not preset or
+restart a listed unit because that call names it.
+
+Rejected: `files preupdate` alone, for the reason above.
+
+### A binary that changed without its unit file
+
+A package with only the `unit` tag, updated in its binary alone, calls nothing
+at all (the logged update is empty). With the binary tagged:
+
+    CALL files preupdate
+      tags unit-program
+      /usr/sbin/d present
+        run by /usr/lib/systemd/system/a.service
+    CALL files update
+      tags unit-program
+      /usr/sbin/d present
+        run by /usr/lib/systemd/system/a.service
+
+A job that changes unit and binary makes one `preupdate` and one `update` call
+naming both.
+
+**Chosen: a tag on the daemon's binary**, set in the service recipe, served by
+the same handler file as the unit tag.
+
+The `run by` lines show that a handler can find the units offline: it compares
+the program of each `ExecStart=` with the changed file using `[ a -ef b ]`,
+which follows symlinks (the test units name `/sbin/d`, the package ships
+`/usr/sbin/d`). It reads only `/usr/lib/systemd/system`, not drop-ins or units
+in `/etc`. Asking a running systemd (`systemctl show`) covers those, but nothing
+here proves it; that needs a booted VM.
+
+"One restart per job" is not given by Conary, because one job can make both
+`handler update` and `files update`. The handler has to do it: write the changed
+files to a pending list at `files preupdate`, restart from that list in the first
+later `handler update` or `files update` call, and clear it. Never in
+`files preremove`: when an update also drops a unit, that call comes first and
+runs before the new files are on disk, so it would restart the old program. The
+list is needed anyway: when the handler package is
+updated in the same job, `handler update` replaces `files update` for one tag, so
+`files preupdate` is the only call that still says which of its files changed.
+
+Rejected: trove scripts. They do work for packages, not only groups:
+
+| Action | Package scripts that run, around the tag handlers |
+|---|---|
+| Install, or rollback of a removal | `preInstall` before, `postInstall` after |
+| Update | `preUpdate` before, `postUpdate` after |
+| Erase, or rollback of an install | `preErase` before, `postErase` after |
+| Rollback of an update | `preRollback`, `preUpdate` before; `postUpdate`, `postRollback` after |
+
+But every service recipe would have to carry them, they run for any update of
+the package whether the binary changed or not, and they would restart a second
+time beside the unit handler.
+
+### Limits
+
+- A handler removed in the same job as a service: the service's units get no
+  `files preremove`, and the handler cannot tell this from its own removal. They
+  are neither stopped nor disabled.
+- A capsule turned into a source package in the same job that first installs the
+  handler has no `files preupdate`, so its units look new and get their preset.
+- A handler first installed when a source-built service is already there also has
+  no list yet: `handler update` names that service's units, they look new and get
+  their preset, which can undo an administrator's choice. Install the handler
+  package before, or together with, the first service.
+- Rolling back a removal applies the preset again: removing the unit had already
+  dropped it from the list.
+- A rollback of files that were edited locally is two commits, so two rounds of
+  calls and possibly two restarts: the older packages first, then the edits.
+- A group update split into several jobs calls the handlers in each job. In the
+  tests the handler package's job came before the service's, also when its name
+  sorts after it; a handler installed in a later job is covered only by two
+  separate updates.
+- Only the tagged files are noticed. A new shared library or configuration file
+  restarts nothing.
+- `r.Create` expands macros in `contents`, which turns `%%` in a shell script
+  into `%`. A handler written that way needs `macros=False`.

@@ -1,0 +1,9 @@
+# Tag description for the logging handler of the tag call tests.
+file /usr/libexec/conary/tags/tag-calls
+implements files preupdate
+implements files update
+implements files preremove
+implements files remove
+implements handler update
+implements handler preremove
+datasource multitag
