@@ -9,10 +9,15 @@ script.
 ``run(workdir, scenarios)`` runs this file in a subprocess, because cooking and
 installing change process-wide Conary state.  A scenario is a list of steps:
 ["update", "name=version", "-name", ...] (one update job; "-name" erases),
-["rollback"] (the newest one), ["write", path, text, mode] (an edit in the
-root; mode optional) and ["threshold", n] (cfg.updateThreshold).  Each update
-and rollback step returns {"step", "log", "errors", "jobs"}; "errors" also
-holds handler and script output, as "handler TAG: line".
+["rollback"] (the newest one), ["refused", "name=version", ...] (an update
+that Conary must refuse; returns {"refused": message}), ["write", path, text,
+mode] (an edit in the root; mode optional), ["delete", path] and
+["threshold", n] (cfg.updateThreshold).  Each update and rollback step returns
+{"step", "log", "errors", "warnings", "jobs"}; "errors" also holds handler and
+script output, as "handler TAG: line".
+["verify", package...] returns {"output"}, what "conary verify" prints for the
+root; ["showcs", "name=version"] returns {"output"}, "conary showcs --deps
+--all-troves" of the changeset of that version.
 
 For looking into a root and preparing it: ["symlink", target, path],
 ["devnull"] (a /dev/null node, root only), ["proc"] (mount /proc there until the
@@ -33,6 +38,8 @@ real (the dev container's python has cap_sys_chroot).  A rollback without root
 is not faithful: the files belong to the caller, so Conary sees local changes
 and calls handlers a second time.
 """
+import contextlib
+import io
 import json
 import os
 import re
@@ -125,7 +132,7 @@ def read_json(path):
 
 
 def run(workdir, scenarios, packages=PACKAGES, groups=GROUPS, recipes=(),
-        binaries=(), tags_from=(), tagged=()):
+        binaries=(), tags_from=(), tagged=(), unsigned_rpms=False):
     """Run ``scenarios`` ({name: steps}); returns {"skip": reason} or
     {"root": bool, "scenarios": {name: [step results]},
     "skipped": {name: reason}}.
@@ -134,13 +141,18 @@ def run(workdir, scenarios, packages=PACKAGES, groups=GROUPS, recipes=(),
     an optional new "version" and text to "append" to files ({name: text});
     ``packages`` and ``groups``; then ``tagged``, packages cooked while the tag
     descriptions of the installed ``tags_from`` ("name=version") are in this
-    system's /etc/conary/tags (root only, and only where that does not exist).
-    ``binaries`` are more programs every root holds."""
+    system's /etc/conary/tags (root only, and only where that does not exist);
+    a ``tagged`` entry is a package like those of ``packages`` or a recipe
+    directory like those of ``recipes``.
+    ``binaries`` are more programs every root holds.  ``unsigned_rpms`` lets
+    a capsule of an rpm that the test built itself be installed: rpm then asks
+    for its digests only, not for a signature."""
     workdir = os.path.realpath(str(workdir))
     with open(os.path.join(workdir, "scenarios.json"), "w") as f:
         json.dump(dict(scenarios=scenarios, packages=packages, groups=groups,
                        recipes=recipes, binaries=binaries,
-                       tags_from=tags_from, tagged=tagged), f)
+                       tags_from=tags_from, tagged=tagged,
+                       unsigned_rpms=unsigned_rpms), f)
     os.mkdir(os.path.join(workdir, "tmp"))
     env = dict(os.environ, HOME=workdir, TMPDIR=os.path.join(workdir, "tmp"))
     p = subprocess.run([sys.executable, os.path.abspath(__file__), workdir],
@@ -268,6 +280,10 @@ class Scratch:
                 f.write(added)
         self.cook_file(path, version or own.group(1))
 
+    def cook_entry(self, recipe):
+        self.cook_recipe(recipe["dir"], recipe.get("version"),
+                         recipe.get("append", {}))
+
     def cook_all(self, packages, groups):
         for name, version, body in packages:
             self.cook(name, version, "PackageRecipe", body)
@@ -317,6 +333,10 @@ def callback_class():
         def __init__(self):
             callbacks.UpdateCallback.__init__(self)
             self.errors = []
+            self.warnings = []
+
+        def warning(self, msg, *args, **kwargs):
+            self.warnings.append(str(msg) % args if args else str(msg))
 
         def error(self, msg, *args, **kwargs):
             self.errors.append(str(msg) % args if args else str(msg))
@@ -376,7 +396,8 @@ class Root:
             with open(log) as f:
                 lines = f.read().splitlines()
             os.unlink(log)
-        return {"log": lines, "errors": callback.errors, "jobs": jobs}
+        return {"log": lines, "errors": callback.errors,
+                "warnings": callback.warnings, "jobs": jobs}
 
     def update(self, *items):
         def operation(client, callback):
@@ -394,6 +415,40 @@ class Root:
             return names
 
         return self._client(operation)
+
+    def refused(self, *items):
+        from conary.conaryclient import update
+        from conary.local import database
+        try:
+            self.update(*items)
+        except (update.UpdateError, database.CommitError) as e:
+            return {"refused": str(e)}
+        raise AssertionError("Conary did not refuse %r" % (items,))
+
+    def verify(self, *packages):
+        from conary import conaryclient
+        from conary.cmds import verify
+        client = conaryclient.ConaryClient(self.scratch.cfg,
+                                           repos=self.scratch.repos)
+        try:
+            return {"output": printed(verify.verify, list(packages), client.db,
+                                      self.scratch.cfg)}
+        finally:
+            client.close()
+
+    def showcs(self, item):
+        from conary.cmds import showchangeset
+        name, _, version = item.partition("=")
+        repos, cfg = self.scratch.repos, self.scratch.cfg
+        found, = repos.findTrove(cfg.buildLabel, (name, version, None))
+        cs = repos.createChangeSet(
+            [(found[0], (None, None), (found[1], found[2]), True)],
+            withFiles=True, withFileContents=False,
+            primaryTroveList=[found])
+        # listed like the changeset that a cook writes, not as an update job
+        cs.absolute = True
+        return {"output": printed(showchangeset.displayChangeSet, repos, cs,
+                                  [], cfg, deps=True, showAllTroves=True)}
 
     def rollback(self):
         def operation(client, callback):
@@ -477,6 +532,12 @@ class Root:
             return dict(self.update(*args), step=step)
         if kind == "rollback":
             return dict(self.rollback(), step=step)
+        if kind == "refused":
+            return dict(self.refused(*args), step=step)
+        if kind == "verify":
+            return dict(self.verify(*args), step=step)
+        if kind == "showcs":
+            return dict(self.showcs(*args), step=step)
         if kind == "write":
             path = self.inside(args[0])
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -484,6 +545,8 @@ class Root:
                 f.write(args[1])
             if args[2:]:
                 os.chmod(path, args[2])
+        elif kind == "delete":
+            os.unlink(self.inside(args[0]))
         elif kind == "symlink":
             path = self.inside(args[1])
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -511,6 +574,14 @@ class Root:
         return None
 
 
+def printed(function, *args, **kwargs):
+    """What a Conary command prints."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        function(*args, **kwargs)
+    return out.getvalue()
+
+
 def cook_tagged(scratch, config):
     """Cook config["tagged"] with the tag descriptions of config["tags_from"]
     where TagSpec looks for them on the cooking system."""
@@ -524,8 +595,11 @@ def cook_tagged(scratch, config):
     assert not os.path.exists("/etc/conary"), "/etc/conary exists"
     try:
         shutil.copytree(source, target)
-        for name, version, body in config["tagged"]:
-            scratch.cook(name, version, "PackageRecipe", body)
+        for entry in config["tagged"]:
+            if isinstance(entry, dict):
+                scratch.cook_entry(entry)
+            else:
+                scratch.cook(entry[0], entry[1], "PackageRecipe", entry[2])
     finally:
         shutil.rmtree("/etc/conary", ignore_errors=True)
 
@@ -545,10 +619,13 @@ def main(workdir):
         # a mutated copy named by CONARY_SRC must be the one under test
         assert conary.__file__.startswith(os.path.realpath(src) + os.sep), \
             conary.__file__
+        if config["unsigned_rpms"]:
+            import rpm
+            # this process only, which ends with the run
+            rpm.addMacro("_pkgverify_level", "digest")
         scratch = Scratch(workdir, src)
         for recipe in config["recipes"]:
-            scratch.cook_recipe(recipe["dir"], recipe.get("version"),
-                                recipe.get("append", {}))
+            scratch.cook_entry(recipe)
         scratch.cook_all(config["packages"], config["groups"])
         cook_tagged(scratch, config)
         result = {"root": os.getuid() == 0, "scenarios": {}, "skipped": {}}

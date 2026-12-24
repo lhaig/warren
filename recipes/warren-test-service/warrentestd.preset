@@ -1,0 +1,2 @@
+# Enable warrentestd when warren-test-service is first installed.
+enable warrentestd.service

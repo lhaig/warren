@@ -2864,3 +2864,206 @@ repository over the network.
 enablement, in roots without `/proc`, `/dev` and `/run`, and the stand-in above
 for a running system. It skips without root.
 The package has not been cooked by rMake or committed to any label.
+
+## Service files in a recipe (tests/test_recipe_file_origins.py)
+
+A file that a package installs as it is (a unit, a sysusers.d, tmpfiles.d or
+preset file, a configuration file, a small script) lives in the recipe's own
+directory, `recipes/NAME/`, and is added with a destination:
+
+    r.addSource('chronyd.service',
+                dest='%(prefix)s/lib/systemd/system/', mode=0o644)
+
+A `dest` ending in `/` keeps the file's name. `r.addSource(f)` without `dest` or
+`dir` only puts the file into the build directory (patches, check scripts).
+Values that differ between versions are set with `r.Replace` after the add, not
+with `macros=True`, which would turn every `%` of a script into a macro.
+
+Where a file exists upstream, take the upstream one. Take Fedora's where
+upstream has none or where Fedora's change is wanted. Every installed file is
+listed in the class attribute `file_origins`, by the name of the file:
+
+    file_origins = {
+        'chrony.conf': 'Upstream chrony 4.8, GPL-2.0-only',
+        'chronyd.service': 'Fedora rpms/chrony <40 hex commit>, GPL-2.0-only',
+        'chrony.sysusers': 'Warren',
+    }
+
+These are the only three forms. Fedora's is the dist-git repository, the full
+commit and the licence of the file; upstream's is the project, its version and
+the licence. (The chrony lines show the form; take the commit, version and
+licence from the files themselves.) The test runs each recipe's `setup()`
+against a recorder and fails for an installed file without an entry, an entry
+for no installed file, any other form, and a recipe it cannot evaluate. A file
+counts as installed with `dest` or `dir`, or when `r.Install`, `r.Copy`,
+`r.Move` or a copying command of an `r.Run` that writes below `%(destdir)s`
+names it. It does not see an install through `make`, through a script of the
+recipe, or through a shell variable or a copied directory in an `r.Run`: use
+`addSource` with `dest`.
+
+A service package build-requires `warren-tag-handlers`, tags its daemon
+(`r.TagSpec('unit-program', ...)`) and keeps every file root:root (see "Files
+not owned by root").
+
+### Presets
+
+A package that wants its unit enabled ships a preset file in
+`/usr/lib/systemd/system-preset/`. `warren-test-service` ships
+`50-warren-test-service.preset` with `enable warrentestd.service`. The first
+matching line wins and the files are read by name, so it comes before Fedora's
+`85-display-manager`, `90-default`, `90-systemd` and `99-default-disable`
+(`disable *`); no rpm of `work/rpms` has a file of that name. An administrator
+overrides it with a file in `/etc/systemd/system-preset`. chrony needs no
+preset of its own: `90-default.preset` already enables `chronyd.service`.
+
+## The test service (recipes/warren-test-service)
+
+A bash daemon, `/usr/bin/warrentestd`, that runs as the user `warrentest`,
+reads `/etc/warrentestd.conf`, writes `program=`, `config=` and `greeting=` to
+`/var/lib/warrentest/status` and waits. It also ships a unit, a preset, a
+sysusers.d and a tmpfiles.d file (the state directory, 0750) and the
+InitialContents file `/etc/warrentestd.initial`. Every difference between two
+versions comes from a table in the recipe, so an update test edits the
+`version` line alone and commits one version after another:
+
+| version | what changed from the version before |
+|---|---|
+| 1 | base |
+| 2 | unit and shipped configuration |
+| 3 | program only |
+| 4 | program that fails at start |
+| 5 | good program; the unit opts out of restarts (`X-RestartIfChanged=no`) |
+| 6 | program and unit, still opted out |
+
+Updates to 2, 3 and 4 restart a running service; 5 and 6 do not. **For the test
+on a booted VM:** with `Type=simple`, `try-restart` and the `is-active` after it
+may both succeed before the program of version 4 exits, so whether the handler
+reports it is not proved. After 4 the service is failed, and 5 is opted out:
+start it by hand.
+
+`tests/test_warren_test_service.py` covers this in scratch roots. The state
+directory needs `/proc`:
+
+    devenv/run-rmake --root sh -c 'cd /distro && python3 -m pytest -q -p no:cacheprovider tests/test_warren_test_service.py'
+
+The package is not listed in `toolchain-stage*.txt` or `source-built.txt` and
+has not been committed to any label.
+
+## Configuration files (tests/test_config_files.py)
+
+**Removing a package deletes its edited configuration and InitialContents
+files. No message is printed and no copy is kept**, unlike RPM's `.rpmsave`.
+An update that drops such a file from a package that stays warns
+`FILE has changed but has been removed on head` and deletes it all the same.
+Only `conary rollback` brings the text back. For a file like
+`/etc/chrony.keys`: copy it before removing the package.
+
+### Which mark for which file
+
+| RPM | Warren | Example |
+|---|---|---|
+| `%config(noreplace)` | `Config`, the default below `/etc` | `/etc/chrony.conf`: nothing to write |
+| `%config` | `Config` as well; `Transient` only if local edits may be lost | `r.Transient(...)` and `r.Config(exceptions=...)` |
+| written once, then the host's | `InitialContents` | `r.InitialContents(r'%(sysconfdir)s/warrentestd\.initial')` |
+| `%ghost` | not packaged: a `tmpfiles.d` line makes it | `f /etc/chrony.keys 0640 root chrony -` |
+| `%ghost`, a cache the package ships | `Transient` | `r.Transient(r'%(localstatedir)s/lib/app/cache')` |
+
+A Conary `Config` file is **merged**, while RPM keeps one of the two texts and
+leaves `.rpmnew` or `.rpmsave` beside it. A file below `/etc` is `Config` unless
+excepted: `Transient` there needs `r.Config(exceptions=...)` too, or the cook
+fails with "marked as both a transient file and a configuration or initial
+contents file". `InitialContents` adds that exception itself. The arguments of
+all three are regular expressions.
+
+### Updates
+
+| Case | Result |
+|---|---|
+| local edit and shipped change on distant lines | both are in the file, no message |
+| both change the same line | the local text stays, see below |
+| local edit, no shipped change | the edit stays |
+| no local edit | the new shipped text |
+| file deleted locally | stays deleted, `FILE is missing (use remove if this is intentional)` |
+| `Transient`, edited | overwritten |
+| `InitialContents`, any shipped change | never changed, also when not edited |
+| `InitialContents` already on disk at the first install | kept |
+| `Config` already on disk with other text at the first install | **the install is refused**: `is in the way of a newly created file` |
+| rollback of an update | the edits stay |
+
+### Both change the same line
+
+The configuration has 14 lines `kN=shipped`. Locally line 2 became
+`k2=local-secret-token`; the update changes lines 2, 3 and 12. Conary prints
+(with the root in front of the path):
+
+    conflicts from merging changes from head into /etc/app.conf saved as /etc/app.conf.conflicts
+
+The file keeps the local line 2. Line 3 is in the same hunk and keeps its old
+text. Line 12 is a hunk of its own and is updated:
+
+    k1=shipped
+    k2=local-secret-token
+    k3=shipped
+    ...
+    k12=shipped-3
+
+`/etc/app.conf.conflicts` holds the whole rejected hunk, shipped lines only:
+
+    @@ -0,6 +0,6 @@
+     k1=shipped
+    -k2=shipped
+    -k3=shipped
+    +k2=shipped-3
+    +k3=shipped-3
+     k4=shipped
+     k5=shipped
+     k6=shipped
+
+No local text is lost. The shipped change of the hunk is not applied, and the
+next conflict **replaces** the `.conflicts` file, so the earlier hunk is gone;
+a rollback leaves the file behind. It is mode 0644 also beside a 0640 file: it
+holds no local text, but it does show the shipped lines of a protected file.
+
+### From a capsule to a source package
+
+A `%config(noreplace)` file of a capsule, updated by a source package of the
+same name that has it as `Config`, is **not** merged. An edited file is saved as
+`FILE.rpmsave` (`/etc/cap.conf saved as /etc/cap.conf.rpmsave`) and the new
+shipped text takes its place; an unedited one is replaced. A host's settings
+must be moved back by hand after such an update. The test builds a small rpm
+and installs it with rpm's `_pkgverify_level` set to `digest` in that process,
+since the rpm is not signed.
+
+### A tmpfiles.d z line on a packaged file
+
+Package the file root:root with its final mode (0640) and let
+`z /etc/app.keys 0640 root appkeys -` set the group: it is then never
+world-readable, also where `/proc` is missing and `tmpfiles.d` runs at boot
+only. `20-tmpfiles` is not called again by an update that leaves its `.conf`
+unchanged (the test service's test shows this with the mode of its state
+directory), so what follows is Conary's doing alone.
+
+- An update of the contents keeps the owner, group and mode.
+- An update of the mode applies it and keeps the group.
+- When the `z` line has changed the mode and the package then changes it too,
+  **the local mode stays, and nothing is reported**: Conary's merge of file
+  attributes returns no conflicts. A package cannot tighten such a mode; use a
+  `z` line for it.
+- `conary verify` lists the file for as long as it differs:
+
+        Update  keys (/scratch@warren:tags/2-1-1 -> /scratch@warren:tags//local@local:LOCAL/2-1-1)
+        Update  keys:config (/scratch@warren:tags/2-1-1 -> /scratch@warren:tags//local@local:LOCAL/2-1-1)
+           Mod -rw-r-----    1 root     root           16 2026-12-24 19:50:46 UTC /etc/app.keys
+          --->                          +4242
+
+  `+4242` is a group id that the system running Conary has no name for. Conary
+  reads owners with that system's names, also for an offline root: for a group
+  id that it does name, `verify` prints its name (`nginx` for 999 in the dev
+  container), which is not the root's. An update wrote the number back.
+
+## Alternatives and /etc/shells
+
+No handler exists for either yet. Of the rpms in `work/rpms`, the scriptlets of
+`netcat` and `p11-kit-trust` use alternatives and those of `bash` write
+`/etc/shells`. All three are capsules, so their rpm scriptlets do the work: a
+handler is needed only when one of them is built from source.

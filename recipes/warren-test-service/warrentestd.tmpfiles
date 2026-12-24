@@ -1,0 +1,2 @@
+# The state directory of warrentestd.
+d /var/lib/warrentest 0750 warrentest warrentest -

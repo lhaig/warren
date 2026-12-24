@@ -13,6 +13,17 @@ class WarrenTagHandlers(PackageRecipe):
     name = 'warren-tag-handlers'
     version = '1.0'
 
+    file_origins = {
+        '10-sysusers': 'Warren',
+        '20-tmpfiles': 'Warren',
+        '30-units': 'Warren',
+        'warren-tags.sh': 'Warren',
+        'sysusers': 'Warren',
+        'tmpfiles': 'Warren',
+        'units': 'Warren',
+        'unit-program': 'Warren',
+    }
+
     # shell scripts and text: nothing is compiled
     clearBuildReqs()
     buildRequires = [

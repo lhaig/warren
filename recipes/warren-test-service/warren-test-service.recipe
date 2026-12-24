@@ -1,0 +1,89 @@
+# A small service that exercises what Warren gives a source-built daemon: its
+# own user, a state directory, a unit enabled by a preset, a configuration file
+# and an InitialContents file.  Nothing is compiled.
+#
+# Every difference between two versions comes from the table below: an update
+# test edits the version line and nothing else, and commits one version after
+# another to a label.
+
+
+class WarrenTestService(PackageRecipe):
+    name = 'warren-test-service'
+    version = '1'
+
+    # version: revision of the unit, of the shipped configuration and of the
+    # program; whether the program fails at start; whether the unit opts out of
+    # restarts
+    revisions = {
+        '1': (1, 1, 1, False, False),
+        '2': (2, 2, 1, False, False),
+        '3': (2, 2, 3, False, False),
+        '4': (2, 2, 4, True, False),
+        '5': (2, 2, 5, False, True),
+        '6': (6, 2, 6, False, True),
+    }
+
+    file_origins = {
+        'warrentestd': 'Warren',
+        'warrentestd.service': 'Warren',
+        'warrentestd.conf': 'Warren',
+        'warrentestd.initial': 'Warren',
+        'warrentestd.preset': 'Warren',
+        'warrentestd.sysusers': 'Warren',
+        'warrentestd.tmpfiles': 'Warren',
+    }
+
+    clearBuildReqs()
+    buildRequires = [
+        'conary',
+        'conary-policy',
+        'python3',
+        'bash',
+        'coreutils',
+        'filesystem',
+        'findutils',
+        'gawk',
+        'grep',
+        'sed',
+        'warren-tag-handlers',
+    ]
+
+    def setup(r):
+        unit, config, program, fails, opted_out = r.revisions[r.version]
+
+        r.addSource('warrentestd', dest='%(bindir)s/warrentestd', mode=0o755)
+        r.addSource('warrentestd.service',
+                    dest='%(prefix)s/lib/systemd/system/warrentestd.service',
+                    mode=0o644)
+        r.addSource('warrentestd.conf',
+                    dest='%(sysconfdir)s/warrentestd.conf', mode=0o644)
+        r.addSource('warrentestd.initial',
+                    dest='%(sysconfdir)s/warrentestd.initial', mode=0o644)
+        # before Fedora's 90-default and 99-default-disable, whose names no
+        # package of ours takes
+        r.addSource('warrentestd.preset',
+                    dest='%(prefix)s/lib/systemd/system-preset/'
+                         '50-warren-test-service.preset', mode=0o644)
+        r.addSource('warrentestd.sysusers',
+                    dest='%(prefix)s/lib/sysusers.d/warrentest.conf',
+                    mode=0o644)
+        r.addSource('warrentestd.tmpfiles',
+                    dest='%(prefix)s/lib/tmpfiles.d/warrentest.conf',
+                    mode=0o644)
+
+        r.Replace('@REVISION@', str(program), '%(bindir)s/warrentestd')
+        r.Replace('@FAILS@', 'yes' if fails else 'no',
+                  '%(bindir)s/warrentestd')
+        r.Replace('@REVISION@', str(unit),
+                  '%(prefix)s/lib/systemd/system/warrentestd.service')
+        r.Replace('@RESTART@',
+                  'X-RestartIfChanged=no' if opted_out
+                  else '# restarted when an update changes it',
+                  '%(prefix)s/lib/systemd/system/warrentestd.service')
+        r.Replace('@REVISION@', str(config),
+                  '%(sysconfdir)s/warrentestd.conf')
+
+        r.InitialContents(r'%(sysconfdir)s/warrentestd\.initial')
+        r.TagSpec('unit-program', '%(bindir)s/warrentestd')
+        # by path: the coreutils capsule provides its programs as files
+        r.Requires('file: %(bindir)s/sleep', '%(bindir)s/warrentestd')

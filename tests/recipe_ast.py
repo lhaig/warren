@@ -123,11 +123,12 @@ class _Macros:
         return text % _Keep(vars(self))
 
 
-def recorded_setup(text):
+def recorded_setup(text, version=None):
     """Run the recipe's setup() against a recorder instead of Conary and
     return (class, macros, [(action, args, kwargs)]).  Actions are the calls
     of r.addSource, r.Run, r.Configure ... in order; the recipe's loops and
-    string arithmetic are evaluated, nothing is built."""
+    string arithmetic are evaluated, nothing is built.  ``version`` replaces
+    the recipe's own."""
     calls = []
 
     class Recorder:
@@ -139,11 +140,14 @@ def recorded_setup(text):
                 raise AttributeError(name)
             return lambda *a, **k: calls.append((name, a, k))
 
-    scope = {"CPackageRecipe": Recorder, "clearBuildReqs": lambda: None}
+    scope = {"CPackageRecipe": Recorder, "PackageRecipe": Recorder,
+             "clearBuildReqs": lambda: None}
     exec(compile(text, "<recipe>", "exec"), scope)
-    cls = [v for v in scope.values()
-           if isinstance(v, type) and v is not Recorder
-           and issubclass(v, Recorder)][0]
+    cls, = [v for v in scope.values()
+            if isinstance(v, type) and v is not Recorder
+            and issubclass(v, Recorder)]
     recipe = cls()
+    if version is not None:
+        recipe.version = version
     cls.setup(recipe)
     return cls, recipe.macros, calls

@@ -1,0 +1,11 @@
+# unit revision @REVISION@
+[Unit]
+Description=Warren test service
+@RESTART@
+
+[Service]
+User=warrentest
+ExecStart=/usr/bin/warrentestd
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,27 @@
+#!/usr/bin/bash
+# warrentestd, Warren's test service: reads its configuration, writes what it
+# runs with into its state directory and then waits.
+# Usage: warrentestd [CONFIG [STATE_DIR]]
+set -euo pipefail
+
+program=@REVISION@
+fails=@FAILS@
+config=${1:-/etc/warrentestd.conf}
+state=${2:-/var/lib/warrentest}
+
+if [ "$fails" = yes ]; then
+    echo "warrentestd: program revision $program fails at start" >&2
+    exit 1
+fi
+
+revision= greeting=
+while IFS='=' read -r key value; do
+    case $key in
+    revision) revision=$value ;;
+    greeting) greeting=$value ;;
+    esac
+done < "$config"
+
+printf 'program=%s\nconfig=%s\ngreeting=%s\n' \
+    "$program" "$revision" "$greeting" > "$state/status"
+exec sleep infinity
