@@ -1,0 +1,45 @@
+info-ownu=1.0-1-0.1
+  Provides:
+    trove: info-ownu
+
+  Requires:
+     None
+
+  info-ownu:group=1.0-1-0.1
+    Provides:
+      trove: info-ownu:group
+      groupinfo: ownu
+
+    Requires:
+       None
+
+  info-ownu:user=1.0-1-0.1
+    Provides:
+      trove: info-ownu:user
+      userinfo: ownu
+
+    Requires:
+      groupinfo: ownu
+
+both=1.0-1-0.1
+  Provides:
+    trove: both
+
+  Requires:
+     None
+
+  both:data=1.0-1-0.1
+    Provides:
+      trove: both:data
+
+    Requires:
+      userinfo: ownu
+      groupinfo: ownu
+
+  both:debuginfo=1.0-1-0.1
+    Provides:
+      trove: both:debuginfo
+
+    Requires:
+       None
+

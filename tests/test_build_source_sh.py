@@ -6,6 +6,7 @@ import pytest
 
 import source_state
 from script_stub import run_copy, script_copy, stub_tools
+from test_source_state import fixture
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(HERE, "build-source.sh")
@@ -201,24 +202,44 @@ decision)
     if [ -n "$STUB_DECISION" ]; then printf '%s\tx\n' "$STUB_DECISION"
     elif grep -qx "$2" "$TEST_LOG.done" 2>/dev/null; then printf 'skip\tbuilt\n'
     else printf 'build\tx\n'; fi ;;
-showcs) case "$*" in *--capsules*) cat "$STUB_CAPS" ;; *) cat "$STUB_TROVES" ;; esac ;;
+showcs) case "$*" in
+    *--capsules*) cat "$STUB_CAPS" ;;
+    *--deps*)
+        which=$(basename "$2" .ccs)
+        [ "$STUB_SHOWCS_FAILS" != "$which" ] || { echo "not a changeset" >&2; exit 1; }
+        # as conary does: without --all-troves a NotByDefault component is not
+        # listed, so its requirements are not seen
+        case "$*" in
+        *--all-troves*) cat "$STUB_DEPS.$which" ;;
+        *) cat "$STUB_DEPS.plain" ;;
+        esac ;;
+    *) cat "$STUB_TROVES" ;;
+    esac ;;
 capsule-files) cat "$STUB_POST_CAPS" ;;
 esac
 '''
 
 
+# `showcs --deps --all-troves` of real changesets
+CLEAN_DEPS = fixture("showcs-deps-clean.txt")
+OWNED_DEPS = fixture("showcs-deps-owned.txt")
+
+
 def stage_run(tmp_path, stage, listing, recipes=("gmp",), troves=BUILT_TROVES,
               caps="", post_troves=BUILT_TROVES, post_caps="", state="unchanged", decision="", recipe_text=RECIPE,
-              write_list=True, extra_files=None, info=None, binaries="", **env):
+              write_list=True, extra_files=None, info=None, binaries="",
+              dry_deps=CLEAN_DEPS, job_deps=CLEAN_DEPS, **env):
     """build-source.sh with STAGE=stage in hosted mode, every rMake and
-    repository call a stub that logs to $TEST_LOG."""
+    repository call a stub that logs to $TEST_LOG.  STAGE="" is the unstaged
+    run: listing is then source-built.txt."""
     if os.getuid() == 0:
         pytest.skip("the stub owner of /build must not be root")
     w = script_copy(tmp_path, "build-source.sh", "", links=("source_state.py",))
     (w / "lib" / "rmake.sh").write_text(STUB_STAGE_LIB)
     (w / "commit-source.sh").write_text(STUB_STAGE_COMMIT_SOURCE)
     if write_list:
-        (w / ("toolchain-stage%s.txt" % stage)).write_text(listing)
+        (w / ("toolchain-stage%s.txt" % stage if stage
+              else "source-built.txt")).write_text(listing)
     for n in recipes:
         (w / "recipes" / n).mkdir(parents=True)
         (w / "recipes" / n / (n + ".recipe")).write_text(recipe_text)
@@ -226,10 +247,12 @@ def stage_run(tmp_path, stage, listing, recipes=("gmp",), troves=BUILT_TROVES,
             (w / "recipes" / n / f).write_text(text)
     boot, stubs = host_stubs(tmp_path)
     for f, text in (("info", open(os.path.join(
-            HERE, "tests", "fixtures", info or STAGE_INFO[stage])).read()),
+            HERE, "tests", "fixtures", info or STAGE_INFO[stage or "1"])).read()),
             ("binaries", binaries),
             ("troves", troves), ("caps", caps), ("ptroves", post_troves),
-            ("pcaps", post_caps), ("node.log", "Creating chroot\n")):
+            ("pcaps", post_caps), ("node.log", "Creating chroot\n"),
+            ("deps.dry", dry_deps), ("deps.job", job_deps),
+            ("deps.plain", CLEAN_DEPS)):
         (tmp_path / f).write_text(text)
     log = tmp_path / "test.log"
     p, _ = run_copy(
@@ -242,7 +265,9 @@ def stage_run(tmp_path, stage, listing, recipes=("gmp",), troves=BUILT_TROVES,
         STUB_CAPS=str(tmp_path / "caps"), STUB_POST_TROVES=str(tmp_path / "ptroves"),
         STUB_POST_CAPS=str(tmp_path / "pcaps"),
         STUB_BINARIES=str(tmp_path / "binaries"),
-        **dict({"STUB_RQ_ERROR": "", "STAGE1_REBUILD": ""}, **env))
+        STUB_DEPS=str(tmp_path / "deps"),
+        **dict({"STUB_RQ_ERROR": "", "STUB_SHOWCS_FAILS": "",
+                "STAGE1_REBUILD": ""}, **env))
     return p, log.read_text() if log.exists() else ""
 
 
@@ -620,3 +645,81 @@ def test_stage_one_rebuild_refuses_a_toolchain_capsule_in_the_build_root(
     assert p.returncode == 1, p.stdout
     assert "toolchain capsules" in p.stderr
     assert stopped_before not in log and "rmake commit" not in log
+
+
+# ---- no package may require userinfo: or groupinfo: ----
+
+# the unstaged run (source-built.txt, fc45) and the two stages
+STAGES_AND_NONE = ["", "1", "2"]
+# `showcs --troves`: the output of another query
+TROVES_SHAPED = fixture("showcs-deps-troves.txt")
+
+
+@pytest.mark.parametrize("stage", STAGES_AND_NONE)
+def test_owner_requirement_refuses_the_dry_run_before_the_source_commit(
+        tmp_path, stage):
+    p, log = stage_run(tmp_path, stage, "gmp\n", state="commit",
+                       dry_deps=OWNED_DEPS)
+    assert p.returncode == 1, p.stdout
+    assert "owned:debuginfo requires userinfo: ownu, groupinfo: owng" in p.stderr
+    assert "tmpfiles.d" in p.stderr and "nothing is committed" in p.stderr
+    assert "rmake build --no-watch gmp.recipe" in log
+    assert "commit-source commit" not in log
+    assert "rmake commit" not in log
+
+
+@pytest.mark.parametrize("stage", STAGES_AND_NONE)
+def test_owner_requirement_refuses_the_job_before_rmake_commit(tmp_path, stage):
+    # the recipe is the label's: there is no dry run, only the job
+    p, log = stage_run(tmp_path, stage, "gmp\n", job_deps=OWNED_DEPS)
+    assert p.returncode == 1, p.stdout
+    assert "owned:config requires userinfo: ownu, groupinfo: owng" in p.stderr
+    assert "the binary is not committed (its source is already" in p.stderr
+    assert "rmake build --no-watch gmp=localhost@" in log
+    assert "rmake commit" not in log
+
+
+@pytest.mark.parametrize("stage", STAGES_AND_NONE)
+def test_root_owned_build_is_checked_twice_and_commits(tmp_path, stage):
+    p, log = stage_run(tmp_path, stage, "gmp\n", state="commit")
+    assert p.returncode == 0, p.stderr
+    assert "commit-source commit gmp" in log and "rmake commit 7" in log
+    lines = log.splitlines()
+    checks = [i for i, l in enumerate(lines)
+              if "--deps --all-troves" in l and l.startswith("commit-source")]
+    source = next(i for i, l in enumerate(lines)
+                  if l.startswith("commit-source commit gmp"))
+    binary = lines.index('rmake commit 7 -m gmp: build from source')
+    assert len(checks) == 2 and checks[0] < source < checks[1] < binary
+    # one changeset of each job, never two
+    assert sum(l.startswith("rmake changeset") for l in lines) == 2
+
+
+def test_owner_requirement_refuses_a_dry_run_only_and_keeps_no_changeset(tmp_path):
+    kept = tmp_path / "kept.ccs"
+    p, log = stage_run(tmp_path, "1", "gmp\n", state="commit", DRY_RUN_ONLY="gmp",
+                       KEEP_DRY_CHANGESET=str(kept), dry_deps=OWNED_DEPS)
+    assert p.returncode == 1, p.stdout
+    assert "owned:data requires groupinfo: owng" in p.stderr
+    assert not kept.exists()
+    assert "commit-source commit" not in log and "rmake commit" not in log
+
+
+@pytest.mark.parametrize("which", ["dry", "job"])
+@pytest.mark.parametrize("kw", [
+    {"STUB_SHOWCS_FAILS": True}, {"deps": ""}, {"deps": TROVES_SHAPED}],
+    ids=["showcs-fails", "empty", "troves-shaped"])
+def test_unreadable_owner_query_stops_the_build(tmp_path, which, kw):
+    if "deps" in kw:
+        kw = {which + "_deps": kw["deps"]}
+    else:
+        kw = {"STUB_SHOWCS_FAILS": which}
+    p, log = stage_run(tmp_path, "1", "gmp\n",
+                       state="commit" if which == "dry" else "unchanged", **kw)
+    assert p.returncode == 1, p.stdout
+    # this check stopped it, on this changeset, and not something earlier
+    where = "dry run" if which == "dry" else "job"
+    assert ("showcs --deps of the changeset of the %s failed" % where
+            if "STUB_SHOWCS_FAILS" in kw else
+            "the %s did not pass the check for userinfo:" % where) in p.stderr
+    assert "rmake commit" not in log and "commit-source commit" not in log

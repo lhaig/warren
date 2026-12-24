@@ -1,0 +1,6 @@
+owned-extra=1.0-1-0.1
+  owned-extra:data=1.0-1-0.1
+owned=1.0-1-0.1
+  owned:config=1.0-1-0.1
+  owned:data=1.0-1-0.1
+  owned:devel=1.0-1-0.1

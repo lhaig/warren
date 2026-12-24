@@ -53,6 +53,11 @@
 # changeset is checked, and after it the label: an :rpm component or a capsule
 # file on either is fatal (source_state.py refuse-capsules).
 #
+# Every run, with and without STAGE, checks the changeset of the dry run, before
+# the source commit, and of the job, before `rmake commit`: no component may
+# require userinfo: or groupinfo:, which Conary records for a packaged file
+# that is not owned by root (source_state.py refuse-owner-deps).
+#
 # STAGE=2 (and STAGE1_REBUILD) checks the build root: the installing blocks of
 # the dry run, before the source commit, and of the job, before `rmake commit`,
 # are printed and must hold no toolchain capsule (source_state.py
@@ -292,6 +297,19 @@ check_build_root() {
     python3 "$HERE/source_state.py" refuse-toolchain-capsules "$SCRATCH/root.troves" --allow libxcrypt ||
         die "$name: the build root of the $2 is not free of the Fedora toolchain; $3"
 }
+# check_owners JOB CCS WHICH OUTCOME: write JOB's changeset to CCS and die,
+# saying OUTCOME, unless its components can be listed and none requires
+# userinfo: or groupinfo:.  --all-troves: without it the NotByDefault
+# components (:debuginfo) are not listed
+check_owners() {
+    rm -f "$2"
+    rmake changeset "$1" "$2" > /dev/null || die "rmake changeset of job $1 failed"
+    chmod 0644 "$2"
+    csrc showcs "$2" --deps --all-troves > "$SCRATCH/owner.deps" ||
+        die "$name: showcs --deps of the changeset of the $3 failed; $4"
+    python3 "$HERE/source_state.py" refuse-owner-deps "$name" "$SCRATCH/owner.deps" ||
+        die "$name: the $3 did not pass the check for userinfo:/groupinfo: requirements; $4"
+}
 job_of() { grep -oE 'Job [0-9]+|job [0-9]+|^[0-9]+$' "$1" | grep -oE '[0-9]+' | tail -n 1; }
 
 built_any=
@@ -338,11 +356,10 @@ for name in "${names[@]}"; do
         [ -n "$djob" ] || die "no job id in the build output of the dry run"
         wait_job "$djob"
         check_build_root "$djob" "dry run" "nothing is committed"
+        check_owners "$djob" "$SCRATCH/dry.ccs" "dry run" "nothing is committed"
         if [ "${DRY_RUN_ONLY:-}" = "$name" ]; then
             log "$name: dry run built (job $djob, $((SECONDS - dstart))s); DRY_RUN_ONLY, nothing is committed"
             rmake query "$djob" --info --troves --logs > "$SCRATCH/dry.info" 2>&1 || die "rmake query of job $djob failed"
-            rmake changeset "$djob" "$SCRATCH/dry.ccs" > /dev/null || die "rmake changeset of job $djob failed"
-            chmod 0644 "$SCRATCH/dry.ccs"
             if [ -n "${KEEP_DRY_CHANGESET:-}" ]; then
                 cp "$SCRATCH/dry.ccs" "$KEEP_DRY_CHANGESET"
                 log "$name: dry run changeset kept in $KEEP_DRY_CHANGESET"
@@ -356,6 +373,7 @@ for name in "${names[@]}"; do
                 python3 "$HERE/source_state.py" installing-blocks "$SCRATCH/dry.info" | sed 's/^/source: dry run installing: /'
             continue
         fi
+        rm -f "$SCRATCH/dry.ccs"
         log "$name: dry run built (job $djob, $((SECONDS - dstart))s); committing the source"
         csrc commit "$name" || die "committing the source of $name failed"
     fi
@@ -373,16 +391,14 @@ for name in "${names[@]}"; do
     build_secs=$((SECONDS - bstart))
     log "$name: built (job $job) in ${build_secs}s"
     check_build_root "$job" job "the binary is not committed (its source is already on the label)"
+    check_owners "$job" "$SCRATCH/job.ccs" job "the binary is not committed (its source is already on the label)"
     if [ -n "$STAGE" ]; then
         # no capsule goes onto a Warren label.  `rmake query --troves` hides
         # the components, so the check reads the job's changeset
-        rmake changeset "$job" "$SCRATCH/job.ccs" > /dev/null || die "rmake changeset of job $job failed"
-        chmod 0644 "$SCRATCH/job.ccs"
         csrc showcs "$SCRATCH/job.ccs" --troves > "$SCRATCH/job.troves" || die "showcs of the job's changeset failed"
         csrc showcs "$SCRATCH/job.ccs" --capsules --ls > "$SCRATCH/job.caps" || die "showcs --capsules of the job's changeset failed"
         python3 "$HERE/source_state.py" refuse-capsules "$name" "$SCRATCH/job.troves" "$SCRATCH/job.caps" ||
             die "$name: the job holds a capsule; nothing is committed"
-        rm -f "$SCRATCH/job.ccs"
         # the troves of the chroot, by label: where the build requirements came from
         rmake query "$job" --info --troves --logs > "$SCRATCH/job.info" 2>&1 || die "rmake query of job $job failed"
         python3 "$HERE/source_state.py" buildreq-labels "$SCRATCH/job.info" | while IFS=$'\t' read -r n l; do
@@ -399,6 +415,7 @@ for name in "${names[@]}"; do
         sed -n 's|^ *[A-Za-z0-9_.+-]*\(:[a-z]*\)\{0,1\}=\(localhost@[A-Za-z0-9._-]*:[A-Za-z0-9._-]*\)/.*|\2|p' "$SCRATCH/poll.out" |
             sort | uniq -c | sed 's/^ */source: buildreqs from /; s/ \(localhost@\)/ \1/'
     fi
+    rm -f "$SCRATCH/job.ccs"
     grep -q 'Creating chroot' "$RMAKE_NODE_LOG" || die "the job was Built but no chroot was created"
     rmake commit "$job" -m "$name: build from source" > "$SCRATCH/commit.out" 2>&1 ||
         { cat "$SCRATCH/commit.out" >&2; die "rmake commit of job $job failed"; }

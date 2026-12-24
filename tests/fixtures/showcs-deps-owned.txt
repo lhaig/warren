@@ -1,0 +1,54 @@
+owned-extra=1.0-1-0.1
+  Provides:
+    trove: owned-extra
+
+  Requires:
+     None
+
+  owned-extra:data=1.0-1-0.1
+    Provides:
+      trove: owned-extra:data
+
+    Requires:
+      userinfo: ownu
+      groupinfo: owng
+
+owned=1.0-1-0.1
+  Provides:
+    trove: owned
+
+  Requires:
+     None
+
+  owned:config=1.0-1-0.1
+    Provides:
+      trove: owned:config
+
+    Requires:
+      userinfo: ownu
+      groupinfo: owng
+
+  owned:data=1.0-1-0.1
+    Provides:
+      trove: owned:data
+
+    Requires:
+      groupinfo: owng
+
+  owned:debuginfo=1.0-1-0.1
+    Provides:
+      trove: owned:debuginfo
+
+    Requires:
+      userinfo: ownu
+      groupinfo: owng
+
+  owned:devel=1.0-1-0.1
+    Provides:
+      trove: owned:devel
+
+    Requires:
+      trove: owned:config
+      userinfo: ownu
+      groupinfo: owng
+

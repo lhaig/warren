@@ -592,3 +592,81 @@ def test_the_stage_two_list_maps_each_package_to_its_label():
     assert listed == [
         ("kernel-headers", devel), ("m4", devel), ("gmp", run), ("mpfr", run),
         ("libmpc", devel), ("binutils", devel), ("glibc", run), ("gcc", run)]
+
+
+# ---- userinfo: and groupinfo: requirements ----
+
+# captured with `conary showcs FILE.ccs --deps --all-troves` of locally cooked
+# recipes: r.Ownership on files of several components and of a PackageSpec
+# split, the same next to r.User, and a root-owned package
+def test_owner_deps_names_each_component_that_requires_an_owner():
+    both = ["userinfo: ownu", "groupinfo: owng"]
+    assert source_state.owner_deps(fixture("showcs-deps-owned.txt")) == [
+        ("owned-extra:data", both), ("owned:config", both),
+        ("owned:data", ["groupinfo: owng"]), ("owned:debuginfo", both),
+        ("owned:devel", both)]
+
+
+def test_owner_deps_refuses_a_requirement_the_same_build_provides():
+    assert source_state.owner_deps(fixture("showcs-deps-provided.txt")) == [
+        ("info-ownu:user", ["groupinfo: ownu"]),
+        ("both:data", ["userinfo: ownu", "groupinfo: ownu"])]
+
+
+def test_owner_deps_accepts_a_root_owned_build():
+    assert source_state.owner_deps(fixture("showcs-deps-clean.txt")) == []
+
+
+def deps_of(requires, provides="trove: a:lib", header="a:lib=1.0-1-1"):
+    return "%s\n  Provides:\n    %s\n\n  Requires:\n    %s\n\n" % (
+        header, provides, requires)
+
+
+@pytest.mark.parametrize("text", [
+    # only provided, not required
+    deps_of("None", provides="userinfo: a\n    groupinfo: a"),
+    deps_of("CIL: System(4.0.0.0)\n    unknown-40: x\n    "
+            "soname: ELF64/libc.so.6(GLIBC_2.34 aarch64)"),
+    deps_of("None", header="a:lib=1.0-1-1[is: aarch64]"),
+], ids=["provides-only", "other-classes", "flavored"])
+def test_owner_deps_accepts(text):
+    assert source_state.owner_deps(text) == []
+
+
+OWNED = deps_of("userinfo: a")
+
+
+@pytest.mark.parametrize("text", [
+    "", "  \n\n",
+    "a=1.0-1-1\n  a:lib=1.0-1-1\n",
+    deps_of("None", header="a=1.0-1-1"),
+    # cut off: no Requires section, an unclosed one, a half line
+    "a:lib=1.0-1-1\n  Provides:\n    trove: a:lib\n\n",
+    "a:lib=1.0-1-1\n  Requires:\n",
+    "a:lib=1.0-1-1\n  Requires:\n\n",
+    deps_of("trove: b:lib")[:-3],
+    deps_of("None") + "b:lib=1.0-1-1\n",
+    "  Requires:\n     None\n\n",
+    deps_of("None") + "    userinfo: a\n",
+    deps_of("None\n    userinfo: a"),
+    deps_of("None") + "warning: something\n",
+], ids=["empty", "blank", "troves", "no-component", "no-requires", "no-entry",
+        "empty-section", "unclosed", "header-only", "no-header",
+        "outside-section", "after-none", "noise"])
+def test_owner_deps_refuses_what_it_cannot_read(text):
+    with pytest.raises(ValueError):
+        source_state.owner_deps(text)
+
+
+def test_refuse_owner_deps_command(tmp_path, capsys):
+    path = tmp_path / "deps"
+    path.write_text(fixture("showcs-deps-clean.txt"))
+    assert source_state.main(["refuse-owner-deps", "gmp", str(path)]) == 0
+    path.write_text(fixture("showcs-deps-owned.txt"))
+    assert source_state.main(["refuse-owner-deps", "gmp", str(path)]) == 1
+    err = capsys.readouterr().err
+    assert "gmp: " in err
+    assert "owned:config requires userinfo: ownu, groupinfo: owng" in err
+    assert "root:root" in err and "tmpfiles.d" in err
+    assert "a d line for a directory" in err
+    assert "a z line for a packaged file" in err

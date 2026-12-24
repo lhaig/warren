@@ -1,0 +1,35 @@
+clean=1.0-1-0.1
+  Provides:
+    trove: clean
+
+  Requires:
+     None
+
+  clean:config=1.0-1-0.1
+    Provides:
+      trove: clean:config
+
+    Requires:
+       None
+
+  clean:data=1.0-1-0.1
+    Provides:
+      trove: clean:data
+
+    Requires:
+       None
+
+  clean:debuginfo=1.0-1-0.1
+    Provides:
+      trove: clean:debuginfo
+
+    Requires:
+       None
+
+  clean:devel=1.0-1-0.1
+    Provides:
+      trove: clean:devel
+
+    Requires:
+      trove: clean:config
+

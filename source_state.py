@@ -22,6 +22,11 @@ component, a source build has not.  Input is the output of
   source_state.py refuse-capsules NAME TROVES [CAPSULE-LS] -> exit 1 on an :rpm component
                                                       or a capsule file
   source_state.py refuse-capsule-recipe RECIPE     -> exit 1 on a capsule recipe class
+  source_state.py refuse-owner-deps NAME DEPS      -> exit 1 when a component in the
+                                                      output of `showcs --deps
+                                                      --all-troves` requires
+                                                      userinfo: or groupinfo:, or
+                                                      the output cannot be read
   source_state.py buildreq-labels FILE             -> N TAB label of the chroot's troves
   source_state.py installing-blocks FILE           -> the installing N of M: blocks only
   source_state.py refuse-toolchain-capsules FILE [--allow NAME]
@@ -154,6 +159,69 @@ def recipe_is_capsule(text):
                 if bname.endswith("CapsuleRecipe"):
                     return True
     return False
+
+
+# `conary showcs CCS --deps --all-troves`: a header per trove, then its
+# Provides: and Requires: sections, each closed by a blank line
+DEPS_TROVE_RE = re.compile(r"^ *(?P<name>[A-Za-z0-9_][A-Za-z0-9._+-]*"
+                           r"(?::[A-Za-z0-9._+-]+)?)=[^\s\[]+(?:\[.*\])?\Z")
+DEP_RE = re.compile(r"^ +(?P<cls>[A-Za-z][A-Za-z0-9-]*): \S.*\Z")
+
+
+def owner_deps(text):
+    """[(trove, ["userinfo: NAME", "groupinfo: NAME", ...])] of the troves
+    whose Requires: section names a user or group, also one that the same
+    build provides.  Anything but a complete listing with at least one
+    component is a ValueError: an output that cannot be read proves nothing."""
+    troves = []     # [name, Requires: seen, its user and group lines]
+    section = None  # "Provides" or "Requires" while one is open
+    entries = []
+    for line in text.splitlines():
+        word = line.strip()
+        header = DEPS_TROVE_RE.match(line)
+        if section:
+            if not word:
+                if not entries:
+                    raise ValueError("%s: empty %s: section"
+                                     % (troves[-1][0], section))
+                troves[-1][1] |= section == "Requires"
+                section = None
+                continue
+            dep = DEP_RE.match(line)
+            if "None" in entries or not (dep or (word == "None"
+                                                 and not entries)):
+                raise ValueError("cannot parse the dependency line %r" % line)
+            entries.append(word)
+            if (section == "Requires" and dep
+                    and dep.group("cls") in ("userinfo", "groupinfo")):
+                troves[-1][2].append(word)
+        elif header:
+            troves.append([header.group("name"), False, []])
+        elif troves and not troves[-1][1] and word in ("Provides:",
+                                                       "Requires:"):
+            section, entries = word[:-1], []
+        elif word:
+            raise ValueError("cannot parse the dependency line %r" % line)
+    if not any(":" in name for name, _, _ in troves):
+        raise ValueError("the dependency listing names no component")
+    # a listing that is cut off leaves its last trove without a closed one
+    for name, complete, _ in troves:
+        if not complete:
+            raise ValueError("%s has no Requires: section" % name)
+    return [(name, found) for name, _, found in troves if found]
+
+
+def refuse_owner_deps(name, text):
+    """Raise ValueError when a component of NAME's build requires userinfo: or
+    groupinfo: (see owner_deps)."""
+    found = owner_deps(text)
+    if found:
+        raise ValueError(
+            "%s: %s.  No package may require a user or group: package the file "
+            "as root:root and let tmpfiles.d set the owner, a d line for a "
+            "directory, a z line for a packaged file" % (name, "; ".join(
+                "%s requires %s" % (trove, ", ".join(deps))
+                for trove, deps in found)))
 
 
 BLOCK_RE = re.compile(r"\binstalling(?: \d+ of \d+)?:\s*$")
@@ -467,6 +535,9 @@ def _main(argv):
         if recipe_is_capsule(_read(argv[1])):
             raise ValueError("%s is a capsule recipe: no capsule goes onto a "
                              "Warren label" % argv[1])
+        return 0
+    if cmd == "refuse-owner-deps" and len(argv) == 3:
+        refuse_owner_deps(argv[1], _read(argv[2]))
         return 0
     if cmd == "buildreq-labels" and len(argv) == 2:
         for label, n in sorted(buildreq_labels(_read(argv[1])).items()):
