@@ -819,8 +819,7 @@ path. Reloads, stops and starts are counted in the journal of PID 1:
 
 The guest's output is in `run.log` and `after-reboot.log`, its captures and the
 Conary and journal logs of every job in `guest-logs.log`. A run takes about two
-minutes. It fails today on `failed-start` (see "Units: a running system"); the
-second of two full runs:
+minutes. The whole of one:
 
     CHECK OK preflight: conary, systemd-sysusers, preset, dependencies without --no-deps
     CHECK OK install: handlers and version 1 in one job; user created
@@ -828,7 +827,7 @@ second of two full runs:
     CHECK OK update-unit-and-config: MainPID 1485 -> 1616, 1 reload, 1 stop, 1 start
     CHECK OK config-merge:  revision=2   greeting=edited-locally
     CHECK OK update-program: MainPID 1616 -> 1771, 1 reload, 1 stop, 1 start
-    CHECK FAIL failed-start: reported in only 0 of 10 rounds (reported in 0 of 10 rounds)
+    CHECK OK failed-start: reported in 10 of 10 rounds
     CHECK OK opted-out: MainPID 4518 kept, 1 reload, unit revision 6 loaded
     CHECK OK formats: captured list-units, show, template stop and oneshot
     CHECK OK after-reboot: MainPID 509, program 6
@@ -2829,9 +2828,10 @@ On a running system:
   one the job installed. A full override in `/etc` is not restarted because the
   package's own unit file changed.
 - All of them are restarted by one `systemctl try-restart`, so that a dependency
-  between them does not restart one twice. Each is then checked with
-  `is-active`; one that is not makes the handler fail and is named. The update
-  itself finishes.
+  between them does not restart one twice. After `sleep 1` each is checked with
+  `is-active`; one that is not makes the handler fail and is named, except a
+  oneshot that is `inactive` because it has run. The update itself finishes, and
+  `conary update` exits 1.
 - Only `.service` units are restarted. Changed sockets, timers and the rest get
   the reload only.
 - `files preremove` stops the removed units with one `systemctl stop` (templates
@@ -2879,14 +2879,9 @@ in `DropInPaths`. A stop pattern that matches no instance succeeds, and
     running
     (exit 0)
 
-**Defect: a service that fails at start is not reported.** Version 4 of the test
-service exits at once. The update finished with version 4 installed and the unit
-failed, and in 10 of 10 rounds Conary printed only this:
-
-    Applying update job:
-        Update  warren-test-service(:config :lib :runtime) (3-1-1 -> 4-1-1)
-    [unit-program] 30-units: restarting warrentestd.service
-
+**Why the handler waits a second.** Version 4 of the test service exits at once.
+The first handler asked `is-active` right after the restart: the update finished
+with version 4 installed and the unit failed, and in 0 of 10 rounds it said so.
 `try-restart` of a `Type=simple` unit returns before the program has run, so the
 `is-active` after it still answers `active`. The journal of one round:
 
@@ -2896,7 +2891,7 @@ failed, and in 10 of 10 rounds Conary printed only this:
 
 A separate experiment in a throwaway VM measured the gap (100 starts each, the
 loaded run with 8 `sha256sum /dev/zero` on 2 CPUs), then added a `sleep` before
-the `is-active` loop of a copy of the handler in the guest (10 updates each):
+the `is-active` loop of a copy of that handler in the guest (10 updates each):
 
     idle: of 100 starts, is-active said active right after in 100; not active after min 4ms max 10ms
     loaded: of 100 starts, is-active said active right after in 25; not active after min 13ms max 38ms
@@ -2910,13 +2905,15 @@ the `is-active` loop of a copy of the handler in the guest (10 updates each):
     [unit-program] 30-units: restarting warrentestd.service
     [unit-program] 30-units: warrentestd.service is not active after the restart (failed)
 
-The handler is unchanged. A settle wait (`sleep 1`, once per job) would catch a
-program that fails as it starts, not one that fails later.
+The handler as it is now waits once per job, only when it restarted something,
+and `live-updates.sh` sees the report in 10 of 10 rounds. It catches a program
+that fails as it starts, not one that fails later.
 
-**A running oneshot would be reported although nothing is wrong.** The handler
+**A oneshot that was running** is restarted like the others: the handler
 restarts `activating` services too. For a oneshot without `RemainAfterExit=`,
-`try-restart` waits until it has run, and `is-active` then fails (seen with
-`systemctl` alone, not through the handler):
+`try-restart` waits until it has run, and `is-active` then fails, which the
+handler does not take for a failure (seen with `systemctl` alone; the handler's
+part is tested with the stand-in):
 
     $ systemctl list-units --type=service --state=activating --plain --no-legend --full --no-pager
     live-busy.service loaded activating start start live-busy.service
@@ -2939,7 +2936,7 @@ keeps its users, groups and directories, as with RPM.
 
 The package requires `file: /usr/bin/systemd-sysusers`, `file:
 /usr/bin/systemd-tmpfiles`, and for the units handler `file:
-/usr/bin/systemctl`, `mkdir`, `mv` and `rm`. Conary's `Provides` policy exports
+/usr/bin/systemctl`, `mkdir`, `mv`, `rm` and `sleep`. Conary's `Provides` policy exports
 the files of the bin directories as `file:`, also from capsules, so today they
 resolve to the `systemd-sysusers`, `systemd` and `coreutils` capsules, and later
 to a source-built systemd with no change to the recipe. A trove requirement such
@@ -3054,8 +3051,8 @@ versions comes from a table in the recipe, so an update test edits the
 | 5 | good program; the unit opts out of restarts (`X-RestartIfChanged=no`) |
 | 6 | program and unit, still opted out |
 
-Updates to 2, 3 and 4 restart a running service; 5 and 6 do not. On a booted VM
-the handler does not see that version 4 fails (see "Units: a running system").
+Updates to 2, 3 and 4 restart a running service; 5 and 6 do not. The
+handler reports that version 4 fails (see "Units: a running system").
 After 4 the service is failed, and 5 is opted out: start it by hand.
 
 `tests/test_warren_test_service.py` covers this in scratch roots. The state
