@@ -1,0 +1,395 @@
+#!/usr/bin/bash
+# Tag handler for systemd units and the programs of daemons: applies the preset
+# to a new unit, disables a removed one and, on a running system only, reloads
+# systemd, stops removed units and restarts changed services.  Its name sorts
+# after 10-sysusers and 20-tmpfiles.  See the tag descriptions "units" and
+# "unit-program".
+#
+# In a job that updates this handler the old one runs "files preupdate" and the
+# new one "files update": the two list files below must stay compatible.
+set -euo pipefail
+
+case "${1-} ${2-}" in
+"files preupdate" | "files update" | "files preremove" | "files remove") ;;
+*) exit 0 ;;
+esac
+action=$2
+. /usr/lib/warren/warren-tags.sh
+shopt -s nullglob
+
+unit_dir=/usr/lib/systemd/system
+etc_dir=/etc/systemd/system
+# the units that have had their preset, one name per line
+known_list=/var/lib/warren/units
+# the files the running job changes: the process id of Conary, then one path per
+# line.  Written on a running system only; /run is empty after a boot.
+pending_list=/run/warren/units-pending
+unit_name_re='^[A-Za-z0-9:_.@\-]+$'
+
+# unit_name PATH: set name and succeed when PATH is a unit file of unit_dir
+unit_name() {
+    local suffix
+    for suffix in service socket device mount automount swap target path \
+        timer slice; do
+        if direct_name "$unit_dir" ".$suffix" "$1" &&
+            [[ $name =~ $unit_name_re ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# read_input: set units to the unit names and changed to every accepted path
+read_input() {
+    local i tag path name
+    local -a tags
+    units=() changed=()
+    read_pairs
+    for i in "${!paths[@]}"; do
+        path=${paths[i]}
+        read -ra tags <<< "${tagged_as[i]}"
+        for tag in "${tags[@]}"; do
+            case $tag in
+            units)
+                if unit_name "$path"; then
+                    units+=("$name")
+                    changed+=("$path")
+                else
+                    reject "not a unit file in $unit_dir" "$path"
+                fi
+                ;;
+            unit-program)
+                if [[ $path == /usr/* && $path/ != */../* &&
+                    $path != *[[:cntrl:]]* ]]; then
+                    changed+=("$path")
+                else
+                    reject "not a program below /usr" "$path"
+                fi
+                ;;
+            *) reject "unknown tag" "$tag" ;;
+            esac
+        done
+    done
+}
+
+# never a running systemd: files only, whatever the root
+offline_systemctl() {
+    SYSTEMD_OFFLINE=1 SYSTEMD_LOG_LEVEL=err systemctl "$@"
+}
+
+# a root with a running systemd.  An image can have /run/systemd/system of the
+# host mounted into it: systemctl knows that it is in a chroot there.
+# No redirect to /dev/null anywhere here: a root may have no /dev.
+live() {
+    local answer
+    [ -d /run/systemd/system ] || return 1
+    # any state but "offline", which may come with warnings, is a running one
+    answer=$(systemctl is-system-running 2>&1) || true
+    [[ $'\n'$answer$'\n' != *$'\n'offline$'\n'* ]]
+}
+
+reload_systemd() {
+    systemctl daemon-reload || {
+        say "daemon-reload failed" >&2
+        status=1
+    }
+}
+
+declare -A known=()
+known_changed=
+
+load_known() {
+    local line
+    [ -f "$known_list" ] || return 0
+    while IFS= read -r line; do
+        [ -z "$line" ] || known[$line]=1
+    done < "$known_list"
+}
+
+# remember NAME 1 lists a unit, remember NAME '' drops it
+remember() {
+    [ "${known[$1]-}" != "$2" ] || return 0
+    known[$1]=$2
+    known_changed=yes
+}
+
+save_known() {
+    local name
+    [ -n "$known_changed" ] || return 0
+    mkdir -p -- "${known_list%/*}"
+    for name in "${!known[@]}"; do
+        [ -z "${known[$name]}" ] || printf '%s\n' "$name"
+    done > "$known_list.new"
+    mv -f -- "$known_list.new" "$known_list"
+}
+
+# a file the package ships: not an alias, not a mask
+present() { [ -f "$1" ] && [ ! -L "$1" ]; }
+
+gone() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+
+# leads_to PATH FILE...: PATH is one of the files, through any symlinks
+leads_to() {
+    local path=$1 file
+    shift
+    for file in "$@"; do
+        [ ! "$path" -ef "$file" ] || return 0
+    done
+    return 1
+}
+
+# set links to the symlinks of the administrator's directory: aliases, masks and
+# what enables units
+find_links() {
+    local link
+    links=()
+    for link in "$etc_dir"/* "$etc_dir"/*.wants/* "$etc_dir"/*.requires/* \
+        "$etc_dir"/*.upholds/*; do
+        [ ! -L "$link" ] || links+=("$link")
+    done
+}
+
+# preset NAME...: apply the preset to these units and to no other.  A unit's
+# Also= makes systemctl preset enable the units it names as well, so every new
+# link that does not lead to one of NAME is removed again.  (Where the preset of
+# a unit says disable, systemd 262 leaves the Also= units as they are.)
+preset() {
+    local name dir link
+    local -a files=()
+    local -A before=()
+    for name in "$@"; do
+        for dir in "$etc_dir" /run/systemd/system /usr/local/lib/systemd/system \
+            "$unit_dir"; do
+            if [ -e "$dir/$name" ]; then
+                files+=("$dir/$name")
+                break
+            fi
+        done
+    done
+    find_links
+    for link in "${links[@]}"; do
+        before[$link]=1
+    done
+    say "applying the preset to $*"
+    # one call: the result does not depend on an order among the new units
+    offline_systemctl preset -- "$@" || {
+        say "the preset of $* failed" >&2
+        status=1
+    }
+    find_links
+    for link in "${links[@]}"; do
+        [ -n "${before[$link]-}" ] || leads_to "$link" "${files[@]}" ||
+            rm -- "$link"
+    done
+}
+
+# same_unit LINKNAME UNIT: a link of this name enables UNIT or, for a template,
+# one of its instances
+same_unit() {
+    [ "$1" = "$2" ] || { [[ $2 == *@.* ]] && [[ $1 == "${2%.*}"*".${2##*.}" ]]; }
+}
+
+# disable NAME...: remove the links to the unit files of NAME, and what still
+# enables one whose file the administrator deleted.  Not "systemctl disable":
+# it leaves the links of a masked unit, and follows Also= to units that stay.
+disable() {
+    local link name
+    find_links
+    for link in "${links[@]}"; do
+        for name in "$@"; do
+            if { [ -f "$unit_dir/$name" ] && [ "$link" -ef "$unit_dir/$name" ]; } ||
+                { [ ! -e "$link" ] && [[ $link == "$etc_dir"/*/* ]] &&
+                    same_unit "${link##*/}" "$name"; }; then
+                rm -- "$link"
+                say "removed $link"
+                break
+            fi
+        done
+    done
+}
+
+# opted_out FILE...: the last X-RestartIfChanged= in a [Unit] section of the
+# unit file and its drop-ins, in the order systemd reads them, says no
+opted_out() {
+    local file line section value=
+    local re='^X-RestartIfChanged[[:space:]]*=[[:space:]]*(.*)$'
+    for file in "$@"; do
+        [ -f "$file" ] || continue
+        section=
+        while IFS= read -r line || [ -n "$line" ]; do
+            line=${line#"${line%%[![:space:]]*}"}
+            line=${line%"${line##*[![:space:]]}"}
+            if [[ $line == \[*\] ]]; then
+                section=$line
+            elif [[ $section == "[Unit]" && $line =~ $re ]]; then
+                value=${BASH_REMATCH[1]}
+            fi
+        done < "$file"
+    done
+    case ${value,,} in
+    no | false | off | 0) return 0 ;;
+    esac
+    return 1
+}
+
+# restart the running services whose unit file or program the job changed
+restart_services() {
+    local owner= line list unit rest properties fragment affected answer
+    local -a pending=() dropins restart=()
+    [ -f "$pending_list" ] || return 0
+    {
+        IFS= read -r owner || true
+        while IFS= read -r line; do
+            [ -z "$line" ] || pending+=("$line")
+        done
+    } < "$pending_list"
+    if [ "$owner" != "$PPID" ]; then
+        say "discarding the list of an interrupted job: its services are not restarted"
+        return 0
+    fi
+
+    # what runs now: a stopped service, or one this job installed, stays so
+    list=$(systemctl list-units --type=service \
+        --state=active,reloading,activating --plain --no-legend --full \
+        --no-pager) || {
+        say "cannot list the running services: nothing is restarted" >&2
+        status=1
+        return 0
+    }
+    while read -r unit rest; do
+        [[ $unit == *.service && $unit != -* && $unit =~ $unit_name_re ]] ||
+            continue
+        properties=$(systemctl show -p FragmentPath -p DropInPaths \
+            -p ExecStart -- "$unit") || {
+            say "cannot examine $unit: not restarted" >&2
+            status=1
+            continue
+        }
+        fragment= affected= dropins=()
+        while IFS= read -r line; do
+            case $line in
+            FragmentPath=*)
+                fragment=${line#*=}
+                ! leads_to "$fragment" "${pending[@]}" || affected=yes
+                ;;
+            DropInPaths=*) read -ra dropins <<< "${line#*=}" ;;
+            ExecStart=*path=*)
+                line=${line#*path=}
+                ! leads_to "${line%% ;*}" "${pending[@]}" || affected=yes
+                ;;
+            esac
+        done <<< "$properties"
+        [ -n "$affected" ] || continue
+        if opted_out "$fragment" "${dropins[@]}"; then
+            say "not restarting $unit: X-RestartIfChanged=no"
+        else
+            restart+=("$unit")
+        fi
+    done <<< "$list"
+    [ ${#restart[@]} -gt 0 ] || return 0
+
+    say "restarting ${restart[*]}"
+    # one call, so that a dependency between them does not restart one twice
+    systemctl try-restart -- "${restart[@]}" || {
+        say "the restart of ${restart[*]} failed" >&2
+        status=1
+    }
+    # try-restart can succeed although the program dies at once
+    for unit in "${restart[@]}"; do
+        answer=$(systemctl is-active -- "$unit") || {
+            say "$unit is not active after the restart ($answer)" >&2
+            status=1
+        }
+    done
+}
+
+files_preupdate() {
+    local name
+    load_known
+    for name in "${units[@]}"; do
+        # on disk before the job, for instance from a capsule: no preset
+        if present "$unit_dir/$name"; then
+            remember "$name" 1
+        elif gone "$unit_dir/$name"; then
+            remember "$name" ""
+        fi
+    done
+    save_known
+    if live; then
+        mkdir -p -- "${pending_list%/*}"
+        printf '%s\n' "$PPID" "${changed[@]}" > "$pending_list"
+    fi
+}
+
+# "files update" can name every file, changed or not: presets go to unlisted
+# units only, and restarts come from the list of "files preupdate" only
+files_update() {
+    local name state running=
+    local -a new=()
+    if live; then
+        running=yes
+        trap 'rm -f -- "$pending_list"' EXIT
+    fi
+    load_known
+    for name in "${units[@]}"; do
+        if ! present "$unit_dir/$name"; then
+            [ -L "$unit_dir/$name" ] || say "skipping $name: not on disk"
+            continue
+        fi
+        [ -z "${known[$name]-}" ] || continue
+        # listed even when it gets no preset now: a later update must not
+        # override what the administrator does then
+        remember "$name" 1
+        state=$(offline_systemctl is-enabled -- "$name") || true
+        if [[ $state == masked* ]]; then
+            say "$name is masked: no preset"
+        else
+            new+=("$name")
+        fi
+    done
+    [ ${#new[@]} -eq 0 ] || preset "${new[@]}"
+    save_known
+    if [ -n "$running" ]; then
+        reload_systemd
+        restart_services
+    fi
+}
+
+files_preremove() {
+    local name
+    local -a removed=() stop=()
+    for name in "${units[@]}"; do
+        # an alias: stopping or disabling it would do that to its target
+        [ ! -L "$unit_dir/$name" ] || continue
+        removed+=("$name")
+        if [[ $name == *@.* ]]; then
+            stop+=("${name%.*}*.${name##*.}")
+        else
+            stop+=("$name")
+        fi
+    done
+    [ ${#removed[@]} -gt 0 ] || return 0
+    if live; then
+        systemctl stop -- "${stop[@]}" || {
+            say "stopping ${stop[*]} failed" >&2
+            status=1
+        }
+    fi
+    disable "${removed[@]}"
+}
+
+files_remove() {
+    local name
+    load_known
+    for name in "${units[@]}"; do
+        ! gone "$unit_dir/$name" || remember "$name" ""
+    done
+    save_known
+    if [ ${#units[@]} -gt 0 ] && live; then
+        reload_systemd
+    fi
+}
+
+read_input
+"files_$action"
+exit "$status"

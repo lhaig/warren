@@ -1,0 +1,17 @@
+# Tag description: the units in /usr/lib/systemd/system, handled by
+# 30-units, which serves the tags "units" and "unit-program".
+#
+# Do not add "implements handler update" (nor to another Warren service tag).
+# Conary makes every "handler update" call of a job before any "files update"
+# call, so updating one handler package would run that handler ahead of the
+# others: units before the users and directories they need.  Without it Conary
+# calls "files update" with every tagged file instead, and all handlers run in
+# the order of their file names.  "handler preremove" is left out too: removing
+# the handler package touches no service.
+file        /usr/libexec/conary/tags/30-units
+implements  files preupdate
+implements  files update
+implements  files preremove
+implements  files remove
+datasource  multitag
+include     %(prefix)s/lib/systemd/system/[^/]*\.(service|socket|device|mount|automount|swap|target|path|timer|slice)

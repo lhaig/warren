@@ -1,11 +1,28 @@
 # Shared by Warren's tag handlers, which source it: the file names a handler
 # reads from standard input, checked, and reduced to those systemd would find a
-# file for.  Shell builtins only: a root being installed holds little else.
+# file for.  Shell builtins only, as this file needs nothing more; 30-units
+# uses a few coreutils programs, which the package requires.
 
 status=0    # becomes 1 for anything that must fail the handler
 names=()
 
 say() { printf '%s: %s\n' "${0##*/}" "$*"; }
+
+# reject WHY TEXT: report input that no handler acts on, and fail the handler
+reject() {
+    # %q: a control character must not reach the terminal
+    printf '%s: rejected, %s: %q\n' "${0##*/}" "$1" "$2" >&2
+    status=1
+}
+
+# direct_name DIR SUFFIX PATH: set name to the base name of PATH and succeed
+# when PATH is a file named *SUFFIX directly in DIR
+direct_name() {
+    local dir=$1 suffix=$2 path=$3
+    name=${path#"$dir"/}
+    [[ $path == "$dir"/*"$suffix" && $name != */* && $name != -* &&
+       $name != "$suffix" && $name != *[[:cntrl:]]* ]]
+}
 
 # read_names DIR SUFFIX: set names to the base names of the paths on standard
 # input that are a file named *SUFFIX directly in DIR; report every other path
@@ -13,17 +30,34 @@ read_names() {
     local dir=$1 suffix=$2 path name
     names=()
     while IFS= read -r path || [ -n "$path" ]; do
-        name=${path#"$dir"/}
-        if [[ $path != "$dir"/*"$suffix" || $name == */* || $name == -* ||
-              $name == "$suffix" || $name == *[[:cntrl:]]* ]]; then
-            # %q: a control character must not reach the terminal
-            printf '%s: rejected, not a %s file in %s: %q\n' \
-                "${0##*/}" "$suffix" "$dir" "$path" >&2
-            status=1
-            continue
+        if direct_name "$dir" "$suffix" "$path"; then
+            names+=("$name")
+        else
+            reject "not a $suffix file in $dir" "$path"
         fi
-        names+=("$name")
     done
+}
+
+# read_pairs: the input of a "datasource multitag" handler, a line of tags and
+# then the path.  Sets paths and, at the same index, tagged_as.  A line starting
+# with "/" is a path, so a line without its partner is reported and the pairs
+# after it are read as they are.
+read_pairs() {
+    local line tags=
+    paths=() tagged_as=()
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ $line != /* ]]; then
+            [ -z "$tags" ] || reject "tags without a path" "$tags"
+            tags=$line
+        elif [ -n "$tags" ]; then
+            paths+=("$line")
+            tagged_as+=("$tags")
+            tags=
+        else
+            reject "a path without its tags" "$line"
+        fi
+    done
+    [ -z "$tags" ] || reject "tags without a path" "$tags"
 }
 
 # keep_effective KIND: drop the names that no systemd directory KIND holds, and

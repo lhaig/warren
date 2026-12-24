@@ -7,8 +7,8 @@ directories skip unless /proc can be mounted, with devenv/run-rmake --root.
 The requirements are checked against the real capsules of work/ and skip
 without it.
 
-The units handler is not written yet: a logging stand-in (fixtures/tag-units*)
-holds its place as 30-units.
+The units handler is tested in test_units_handler.py.  Here a stand-in for
+systemctl (fixtures/tag-units-systemctl.sh) shows when 30-units runs.
 """
 import hashlib
 import os
@@ -22,24 +22,21 @@ from scratch_conary import create, fixture
 TREE = os.path.dirname(scratch_conary.TESTS)
 RECIPE = os.path.join(TREE, "recipes", "warren-tag-handlers")
 HANDLERS = "warren-tag-handlers"
-CAPSULES = ["bash", "systemd", "systemd-sysusers"]
+CAPSULES = ["bash", "coreutils", "systemd", "systemd-sysusers"]
 TAGS = "/usr/libexec/conary/tags/"
 SYSUSERS = "/usr/lib/sysusers.d/"
 TMPFILES = "/usr/lib/tmpfiles.d/"
 SERVICE = "/usr/lib/systemd/system/svc.service"
 HOME = "/var/lib/warrentest"
 ACCOUNTS = ["/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow"]
-BINARIES = ["/usr/bin/systemd-sysusers", "/usr/bin/systemd-tmpfiles"]
+BINARIES = ["/usr/bin/" + p for p in (
+    "systemd-sysusers", "systemd-tmpfiles", "mkdir", "mv", "rm")]
 
 
 def package(files):
     return [create(path, text) for path, text in sorted(files.items())]
 
 
-UNITS_STUB = [
-    create(TAGS + "30-units", fixture("tag-units-handler.sh"), 0o755),
-    create("/etc/conary/tags/units", fixture("tag-units.tagdescription")),
-]
 SVC = {
     SYSUSERS + "warrentest.conf": 'u warrentest - "Warren test"\n',
     TMPFILES + "warrentest.conf":
@@ -60,6 +57,11 @@ EXACT = {
     SYSUSERS + "exact.conf": ["sysusers"],
     TMPFILES + "exact.conf": ["tmpfiles"],
     "/usr/lib/systemd/system/exact.service": ["units"],
+    "/usr/lib/systemd/system/exact@.socket": ["units"],
+    "/usr/lib/systemd/system/exact.timer": ["units"],
+    "/usr/lib/systemd/system/exact.txt": [],
+    # a changed drop-in alone calls nothing
+    "/usr/lib/systemd/system/exact.service.d/exact.conf": [],
     SYSUSERS + "sub/nested.conf": [],
     TMPFILES + "sub/nested.conf": [],
     SYSUSERS + "README": [],
@@ -89,7 +91,9 @@ SEED = [
     ["write", "/etc/shadow", "root:*:20000:0:99999:7:::\n", 0],
     ["write", "/etc/gshadow", "root:::\n", 0],
 ]
-START = SEED + [up(HANDLERS + "=1.0", "units-stub=1")]
+START = SEED + [
+    ["write", "/usr/bin/systemctl", fixture("tag-units-systemctl.sh"), 0o755],
+    up(HANDLERS + "=1.0")]
 PROC = [["proc"]] + START
 STATE = look(*ACCOUNTS + [HOME])
 MASKS = [["symlink", "/dev/null", "/etc/sysusers.d/warrentest.conf"],
@@ -174,8 +178,8 @@ def results(tmp_path_factory):
                  # an update that changes the tmpfiles handler and nothing else
                  {"dir": RECIPE, "version": "1.1",
                   "append": {"20-tmpfiles": "# second build\n"}}],
-        packages=[("units-stub", "1", UNITS_STUB)], groups=[],
-        binaries=BINARIES, tags_from=[HANDLERS + "=1.0", "units-stub=1"],
+        packages=[], groups=[],
+        binaries=BINARIES, tags_from=[HANDLERS + "=1.0"],
         tagged=TAGGED)
     if "skip" in result:
         pytest.skip(result["skip"])
@@ -203,7 +207,8 @@ def output(step):
 
 def order(step):
     """The tags of the handlers, in the order their output came."""
-    tags = [e.split()[1].rstrip(":") for e in step["errors"]
+    # a call with two tags is labelled "unit-program units:"
+    tags = [e.split(":")[0].split()[-1] for e in step["errors"]
             if e.startswith("handler ")]
     return [t for i, t in enumerate(tags) if not i or tags[i - 1] != t]
 
@@ -385,5 +390,8 @@ def test_requires_the_systemd_programs_as_the_capsules_provide_them(
     assert everything["unmet"] == []
     programs = ["file: /usr/bin/" + p for p in
                 ("systemctl", "systemd-sysusers", "systemd-tmpfiles")]
+    tools = ["file: /usr/bin/" + p for p in
+             ("mkdir", "mv", "rm")]
+    assert set(tools) <= set(everything["requires"])
     assert set(programs) <= set(everything["requires"])
     assert set(programs) <= set(without_systemd["unmet"])

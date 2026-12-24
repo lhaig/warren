@@ -2428,7 +2428,11 @@ those tests skip. From the conary checkout:
 The handler package here serves two tags from one file, both with
 `datasource multitag`: `unit` for unit files and `unit-program` for a daemon's
 binary. The service package sets them with `r.TagSpec('unit', ...)` and
-`r.TagSpec('unit-program', '/usr/sbin/d')`.
+`r.TagSpec('unit-program', '/usr/sbin/d')`. Its descriptions also declare
+`implements handler update`, which no Warren service tag does (see "Only files
+update" below): the rows with `handler update` show what Conary does with such a
+tag. Without it, the same job makes a `files update` call that names every
+tagged file.
 
 | Action | Calls, in order |
 |---|---|
@@ -2463,26 +2467,25 @@ and on an update with the unit present:
       tags unit
       /usr/lib/systemd/system/a.service present
 
-It is not enough alone. In the same job as the handler package there is only
-this, the same as for a handler update years later:
+It is not enough alone. In the same job as the handler package there is no
+`files preupdate`, only a call with the files present (`handler update` here,
+`files update` for a Warren tag), and that is what a handler update years later
+looks like too.
 
-    CALL handler update
-      tags unit
-      /usr/lib/systemd/system/a.service present
+**Chosen: a list of known units, kept by the handler outside the package**
+(`/var/lib/warren/units`):
 
-**Chosen: a list of known units, kept by the handler outside the package** (for
-example below `/var/lib`):
-
-- `files preupdate` records a unit that is on disk and not listed (one that was
-  there before, for instance from a capsule). It gets no preset.
-- `files update` and `handler update` apply the preset to an unlisted unit and
-  record it.
+- `files preupdate` lists a unit that is already on disk and not listed (one that
+  was there before, for instance from a capsule). It gets no preset. It drops a
+  listed unit that is not on disk: the unit was removed while no handler was
+  installed, so installing it is a first install.
+- `files update` applies the preset to an unlisted unit and lists it.
 - `files remove` drops the entry, if the file is really gone.
-- `handler preremove` keeps the list, so installing the handler again does not
-  apply presets again.
+- Removing the handler package calls nothing and keeps the list, so installing
+  it again applies no presets again.
 
-Since `handler update` lists unchanged files, a handler must not preset or
-restart a listed unit because that call names it.
+Since `files update` can name every file, changed or not, the handler never
+presets a listed unit and never restarts anything because that call names it.
 
 Rejected: `files preupdate` alone, for the reason above.
 
@@ -2513,15 +2516,26 @@ which follows symlinks (the test units name `/sbin/d`, the package ships
 in `/etc`. Asking a running systemd (`systemctl show`) covers those, but nothing
 here proves it; that needs a booted VM.
 
-"One restart per job" is not given by Conary, because one job can make both
-`handler update` and `files update`. The handler has to do it: write the changed
-files to a pending list at `files preupdate`, restart from that list in the first
-later `handler update` or `files update` call, and clear it. Never in
-`files preremove`: when an update also drops a unit, that call comes first and
-runs before the new files are on disk, so it would restart the old program. The
-list is needed anyway: when the handler package is
-updated in the same job, `handler update` replaces `files update` for one tag, so
-`files preupdate` is the only call that still says which of its files changed.
+"One restart per job" comes from two things. Warren's tags declare no `handler
+update`, so a job makes one `files update` call for both tags
+(`tests/test_units_handler.py` runs the real descriptions under the logging
+handler to show it). And the handler restarts only what `files preupdate` wrote
+to a pending list, in that one `files update` call. Never in `files preremove`:
+when an update also drops a unit, that call comes first and runs before the new
+files are on disk, so it would restart the old program.
+
+What that one call holds, under the real descriptions:
+
+| Job | Tags in the `files update` call |
+|---|---|
+| Handler and service installed or updated together | both, every tagged file of a new or changed description |
+| Service installed or updated | both (changed files) |
+| Handler file updated alone | ONE of the two, with every file in the database |
+
+With only the handler file changed, Conary takes one of the two descriptions; in
+a job that updates the handler and a service, that tag arrives with every file
+and the other with its changed files. So the names in `files update` never mean
+"changed".
 
 Rejected: trove scripts. They do work for packages, not only groups:
 
@@ -2539,14 +2553,14 @@ time beside the unit handler.
 ### Limits
 
 - A handler removed in the same job as a service: the service's units get no
-  `files preremove`, and the handler cannot tell this from its own removal. They
-  are neither stopped nor disabled.
-- A capsule turned into a source package in the same job that first installs the
-  handler has no `files preupdate`, so its units look new and get their preset.
+  `files preremove`. They are neither stopped nor disabled.
+- A job that installs the handler package has no `files preupdate`: nothing is
+  restarted, and every unit not yet listed gets its preset. That covers a capsule
+  turned into a source package in that job.
 - A handler first installed when a source-built service is already there also has
-  no list yet: `handler update` names that service's units, they look new and get
-  their preset, which can undo an administrator's choice. Install the handler
-  package before, or together with, the first service.
+  no list yet: that service's units look new and get their preset, which can undo
+  an administrator's choice. Install the handler package before, or together
+  with, the first service.
 - Rolling back a removal applies the preset again: removing the unit had already
   dropped it from the list.
 - A rollback of files that were edited locally is two commits, so two rounds of
@@ -2562,15 +2576,20 @@ time beside the unit handler.
 
 ## The tag handlers (recipes/warren-tag-handlers)
 
-The package gives a source-built service its users and directories. A recipe
-gets it by build-requiring `warren-tag-handlers`: the cook then tags the files
-below, and installing the package calls the handlers.
+The package gives a source-built service its users and directories and handles
+its systemd units. A recipe gets it by build-requiring `warren-tag-handlers`:
+the cook then tags the files below, and installing the package calls the
+handlers. A daemon's binary is tagged by the recipe itself, so that an update of
+the binary alone is noticed:
+
+    r.TagSpec('unit-program', '%(sbindir)s/chronyd')
 
 | Files | Tag | Handler in /usr/libexec/conary/tags/ |
 |---|---|---|
 | `/usr/lib/sysusers.d/*.conf` | `sysusers` | `10-sysusers` |
 | `/usr/lib/tmpfiles.d/*.conf` | `tmpfiles` | `20-tmpfiles` |
-| (not written yet) | | `30-units` |
+| `/usr/lib/systemd/system/*.{service,socket,device,mount,automount,swap,target,path,timer,slice}` | `units` | `30-units` |
+| a daemon's binary (`r.TagSpec` in its recipe) | `unit-program` | `30-units` |
 
 Only files directly in those directories are tagged. Conary runs the handlers
 of one step in the order of their paths, which is why the names carry numbers:
@@ -2592,11 +2611,10 @@ before `10-sysusers`. Without it Conary falls back to `files update` with every
 tagged file in the database, in the same step as the other handlers. The test of
 that job fails if the line is added.
 
-This applies to the units handler too, and changes what the section above chose
-for it: there is no `handler update` call to treat differently from `files
-update`. By reading `conary/local/update.py`, a handler that serves two tags
-would then get both in one `files update` call; the units handler has to confirm
-that with a test and revise the pending-restart rule.
+The units handler serves both its tags with `datasource multitag` (a line of
+tags, then the path) and implements `files preupdate`, `update`, `preremove` and
+`remove`. It declares neither `handler update` nor `handler preremove`, so
+removing the handler package touches no service.
 
 A consequence: `files update` can name a file the administrator has deleted. The
 handlers skip it with a message, because one missing name makes both systemd
@@ -2650,23 +2668,167 @@ a `z` line for a packaged file. The check reads `showcs --deps --all-troves`
 (plain `--deps` leaves out `:debuginfo`) of the dry run, before the source is
 committed, and of the job, before `rmake commit`.
 
+### Units: presets and the known list
+
+Enablement is the same on a running system and in an offline root:
+
+    SYSTEMD_OFFLINE=1 SYSTEMD_LOG_LEVEL=err systemctl preset -- NEW_UNITS...
+
+It changes links only and needs no `/proc`, `/dev` or `/run`. The log level
+removes the three lines about `/proc` and also the `Created symlink` lines;
+errors still show. One call names every new unit, so their order does not matter.
+An administrator's file in `/etc/systemd/system-preset` wins, as everywhere.
+A unit is new when `/var/lib/warren/units` (one name per line, written to a
+second file and renamed over it) does not list it. An update therefore never
+changes whether a unit is enabled. A masked unit is listed without a preset; a
+unit whose preset failed is listed too.
+
+**With no preset file at all, `systemctl preset` enables every unit.** Fedora's
+final `disable *` is in `99-default-disable.preset` of the
+`redhat-systemd-presets-common` capsule, and a preset is applied once: that
+capsule must be installed before, or in the same job as, the first source-built
+service. The handler does not check this.
+
+A unit's `Also=` makes a preset enable the units it names, whatever the
+administrator did to them. With `preset -- b.service`, b having `Also=a.service`
+and a disabled by hand:
+
+    # SYSTEMD_OFFLINE=1 SYSTEMD_LOG_LEVEL=err systemctl disable a.service
+    (exit 0)
+    # SYSTEMD_OFFLINE=1 SYSTEMD_LOG_LEVEL=err systemctl preset -- b.service
+    (exit 0)
+    # /usr/bin/find /etc/systemd/system -type l -printf "%P\n"
+    multi-user.target.wants/a.service
+    multi-user.target.wants/b.service
+
+(the other links of that run are left out). The handler therefore removes every
+link the preset added that does not lead to one of the new units. A new unit
+whose preset says `disable` left the units of its `Also=` as they were in
+systemd 262.2.
+
+### Units: removal and renames
+
+`files preremove` removes the links in `/etc/systemd/system` (and its `*.wants`,
+`*.requires`, `*.upholds`) that lead to a removed unit file: what enables it,
+instances of a template, and aliases. A link of that name that leads nowhere,
+left by a unit file the administrator deleted, goes too. An administrator's mask
+stays, as do their own files. A unit renamed by an update is disabled under the
+old name, and the new one gets its preset.
+
+`systemctl disable` is not used. It leaves the links of a masked unit, and it
+also disables what `Also=` names although that stays installed:
+
+    # SYSTEMD_OFFLINE=1 SYSTEMD_LOG_LEVEL=err systemctl disable m.service      (m masked)
+    (exit 0)
+    # /usr/bin/find /etc/systemd/system -type l -printf "%P\n"
+    multi-user.target.wants/a.service
+    multi-user.target.wants/m.service
+    m.service
+    (exit 0)
+    # SYSTEMD_OFFLINE=1 SYSTEMD_LOG_LEVEL=err systemctl enable b.service       (b has Also=a.service)
+    (exit 0)
+    # SYSTEMD_OFFLINE=1 SYSTEMD_LOG_LEVEL=err systemctl disable b.service
+    (exit 0)
+    # /usr/bin/find /etc/systemd/system -type l -printf "%P\n"
+    multi-user.target.wants/m.service
+    m.service
+
+An alias a package ships as a symlink (`x.service -> y.service`) is not a unit of
+its own: no preset, no disable, no stop, not listed; systemd is only reloaded.
+Drop-in directories (`x.service.d/`) are not tagged: an update that changes only
+a shipped drop-in calls nothing, so nothing is reloaded or restarted.
+
+A unit that moves to another package in one job is an update to Conary, not a
+removal: it is not disabled.
+
+### Units: a running system
+
+The system counts as running when `/run/systemd/system` exists and `systemctl
+is-system-running` does not print `offline`. The second test is for an image with
+the host's `/run` mounted into it:
+
+    # systemctl is-system-running          (in a chroot with /run/systemd/system)
+    /proc/ is not mounted. This is not a supported mode of operation. Please fix
+    your invocation environment to mount /proc/ and /sys/ properly. Proceeding anyway.
+    Your mileage may vary.
+    offline
+    (exit 1)
+
+Otherwise the handler never calls `daemon-reload`, `start`, `stop` or `restart`.
+A root may have no `/dev`, so the handler redirects nothing to `/dev/null`.
+
+On a running system:
+
+- `files preupdate` writes the changed unit files and programs to
+  `/run/warren/units-pending`, after the process id of Conary.
+- `files update` makes one `daemon-reload`. Then it takes the services that are
+  `active`, `reloading` or `activating` and picks those whose `FragmentPath` or a
+  program of `ExecStart` is (`-ef`) a pending file. This finds template
+  instances, units in `/etc` and drop-ins, and never starts a stopped service or
+  one the job installed. A full override in `/etc` is not restarted because the
+  package's own unit file changed.
+- All of them are restarted by one `systemctl try-restart`, so that a dependency
+  between them does not restart one twice. Each is then checked with
+  `is-active`; one that is not makes the handler fail and is named. The update
+  itself finishes.
+- Only `.service` units are restarted. Changed sockets, timers and the rest get
+  the reload only.
+- `files preremove` stops the removed units with one `systemctl stop` (templates
+  as `t@*.service`), before their files go. A failed stop is reported, and they
+  are disabled all the same. `files remove` reloads again, so a rename reloads
+  twice.
+
+**Opting out of the restart:** a line `X-RestartIfChanged=no` (or `false`, `off`,
+`0`) in the `[Unit]` section; systemd ignores `X-` keys. The last such line of
+the unit file and its drop-ins counts, so an administrator's drop-in can set it
+either way. systemd is still reloaded. Use it for:
+
+- a service that runs Conary itself (a restart would kill the update half way:
+  handlers run before Conary commits its database);
+- a oneshot with `RemainAfterExit=yes`, which counts as active and would run
+  again.
+
+The pending list is removed when `files update` ends, also after a failure. A job
+interrupted between `files preupdate` and `files update` leaves it behind: the
+next `files preupdate` overwrites it, and a `files update` of another Conary
+process discards it with a message. **The services of an interrupted job are not
+restarted by the next one.** `/run` is empty after a boot anyway. In a job that
+updates the handler package, the old handler writes the list and the new one
+reads it, so the format of this list and of the known list must stay compatible.
+
+Not proved yet, to check on a booted VM. The tests play systemd with
+`tests/fixtures/units-systemctl.sh`, which assumes these formats:
+
+    list-units --type=service --state=... --plain --no-legend --full
+        en.service loaded active running A test service
+    show -p FragmentPath -p DropInPaths -p ExecStart
+        FragmentPath=/usr/lib/systemd/system/en.service
+        DropInPaths=/etc/systemd/system/en.service.d/a.conf /etc/...
+        ExecStart={ path=/sbin/d ; argv[]=/sbin/d --flag ; ... }
+
+Also unproved: a `stop` pattern that matches no instance; whether `is-active`
+right after the restart catches a service that dies a moment later or waits in
+auto-restart; a oneshot that was running and has finished is reported as not
+active. A slow start blocks the update until systemd's timeout.
+
 ### Removal
 
-The handlers declare no removal action. Removing a package keeps its users,
-groups and directories, as with RPM.
+Removing a package disables its units, and stops them on a running system. It
+keeps its users, groups and directories, as with RPM.
 
 ### Requirements
 
-The package requires `file: /usr/bin/systemd-sysusers`,
-`file: /usr/bin/systemd-tmpfiles` and `file: /usr/bin/systemctl` (the last for
-the units handler). Conary's `Provides` policy exports the files of the bin
-directories as `file:`, also from capsules, so today they resolve to the
-`systemd-sysusers` and `systemd` capsules, and later to a source-built systemd
-with no change to the recipe. A trove requirement such as `systemd:rpm` would
-break then, and `r.Requires` has no `rpm:` form: `r.Requires('rpm:
-systemd-tmpfiles', ...)` would be read as a trove name nothing provides. A test
-cooks the real `bash`, `systemd` and `systemd-sysusers` capsules from `work/`
-and finds no requirement of the package unmet.
+The package requires `file: /usr/bin/systemd-sysusers`, `file:
+/usr/bin/systemd-tmpfiles`, and for the units handler `file:
+/usr/bin/systemctl`, `mkdir`, `mv` and `rm`. Conary's `Provides` policy exports
+the files of the bin directories as `file:`, also from capsules, so today they
+resolve to the `systemd-sysusers`, `systemd` and `coreutils` capsules, and later
+to a source-built systemd with no change to the recipe. A trove requirement such
+as `systemd:rpm` would break then, and `r.Requires` has no `rpm:` form:
+`r.Requires('rpm: systemd-tmpfiles', ...)` would be read as a trove name nothing
+provides. A test cooks the real `bash`, `coreutils`, `systemd` and
+`systemd-sysusers` capsules from `work/` and finds no requirement of the package
+unmet.
 
 ### Once systemd is built from source
 
@@ -2685,15 +2847,20 @@ The handlers run in scratch roots that hold bash and the dev container's own
 capsules' binaries (262.2). The tag descriptions of an installed handler package
 are copied to the container's `/etc/conary/tags` while the test packages are
 cooked, so the tags come from the shipped descriptions. A logging script stands
-in for the units handler. Without root all but the requirements test skip, and the
+in for `systemctl` and shows when `30-units` runs. Without root all but the requirements test skip, and the
 directory tests need `/proc`, which only `run-rmake` can mount. From the conary
 checkout:
 
-    devenv/run-rmake --root sh -c 'cd /distro && python3 -m pytest -q -p no:cacheprovider tests/test_tag_handlers.py'
-    ...................                                                      [100%]
-    19 passed in 2.66s
+    devenv/run-rmake --root sh -c 'cd /distro && python3 -m pytest -q -p no:cacheprovider tests/test_units_handler.py tests/test_tag_handlers.py'
+    ..............................................                           [100%]
+    46 passed in 7.11s
 
-Under `DEVENV_ROOT=1 devenv/run` the eight tests that need `/proc` skip. Run
-`tests/test_tag_handler_calls.py` there, not under `run-rmake`: its split group
-update fails there trying to reach the scratch repository over the network.
+Under `DEVENV_ROOT=1 devenv/run` the eight tests of `test_tag_handlers.py` that
+need `/proc` skip. Run `tests/test_tag_handler_calls.py` there, not under
+`run-rmake`: its split group update fails there trying to reach the scratch
+repository over the network.
+
+`tests/test_units_handler.py` uses the dev container's `systemctl` 262.2 for
+enablement, in roots without `/proc`, `/dev` and `/run`, and the stand-in above
+for a running system. It skips without root.
 The package has not been cooked by rMake or committed to any label.

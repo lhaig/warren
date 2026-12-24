@@ -18,8 +18,10 @@ For looking into a root and preparing it: ["symlink", target, path],
 ["devnull"] (a /dev/null node, root only), ["proc"] (mount /proc there until the
 scenario ends; where that is refused, the scenario is in "skipped" instead),
 ["stat", path...] returning {"stat": {path: None or [mode, uid, gid,
-text or None]}}, ["run", handler, stdin] (chrooted "handler files update")
-returning {"status", "output"}, ["tags", package] returning {"tags": {path:
+text or None]}}, ["run", handler, stdin, action] (chrooted "handler files
+action", "update" by default) and ["command", argv...] (a program of this system,
+"{root}" in an argument standing for the root) returning {"status", "output"},
+["tags", package] returning {"tags": {path:
 [tag...]}} of the installed package, and ["unmet", package, [provider...]]
 returning {"requires", "unmet"} from the repository.
 
@@ -435,16 +437,22 @@ class Root:
                 text = f.read()
         return [st.st_mode, st.st_uid, st.st_gid, text]
 
-    def run_handler(self, handler, stdin):
+    def run_handler(self, handler, stdin, action="update"):
         def enter():
             os.chroot(self.path)
             os.chdir("/")
 
         # as Conary starts it
-        p = subprocess.run([handler, "files", "update"], input=stdin,
+        p = subprocess.run([handler, "files", action], input=stdin,
                            preexec_fn=enter, text=True, timeout=60,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            env={"PATH": "/sbin:/bin:/usr/sbin:/usr/bin"})
+        return {"status": p.returncode, "output": p.stdout}
+
+    def command(self, *argv):
+        p = subprocess.run([a.replace("{root}", self.path) for a in argv],
+                           text=True, timeout=60, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return {"status": p.returncode, "output": p.stdout}
 
     def tags(self, package):
@@ -492,6 +500,8 @@ class Root:
             return {"step": step, "stat": {p: self.stat(p) for p in args}}
         elif kind == "run":
             return dict(self.run_handler(*args), step=step)
+        elif kind == "command":
+            return dict(self.command(*args), step=step)
         elif kind == "tags":
             return dict(self.tags(*args), step=step)
         elif kind == "unmet":
