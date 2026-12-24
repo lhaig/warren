@@ -2645,7 +2645,7 @@ the cook then tags the files below, and installing the package calls the
 handlers. A daemon's binary is tagged by the recipe itself, so that an update of
 the binary alone is noticed:
 
-    r.TagSpec('unit-program', '%(sbindir)s/chronyd')
+    r.TagSpec('unit-program', '%(bindir)s/chronyd')
 
 | Files | Tag | Handler in /usr/libexec/conary/tags/ |
 |---|---|---|
@@ -3003,15 +3003,17 @@ upstream has none or where Fedora's change is wanted. Every installed file is
 listed in the class attribute `file_origins`, by the name of the file:
 
     file_origins = {
-        'chrony.conf': 'Upstream chrony 4.8, GPL-2.0-only',
-        'chronyd.service': 'Fedora rpms/chrony <40 hex commit>, GPL-2.0-only',
-        'chrony.sysusers': 'Warren',
+        'app.conf': 'Upstream app 1.2, GPL-2.0-only',
+        'app.service': 'Fedora rpms/app <40 hex commit>, GPL-2.0-only',
+        'app.sysusers': 'Warren',
     }
 
 These are the only three forms. Fedora's is the dist-git repository, the full
 commit and the licence of the file; upstream's is the project, its version and
-the licence. (The chrony lines show the form; take the commit, version and
-licence from the files themselves.) The test runs each recipe's `setup()`
+the licence. (The lines show the form; take the commit, version and
+licence from the files themselves.) Only files added with `addSource` can be
+listed: a file that comes out of a tarball has its origin in the recipe's header
+(see "chrony"). The test runs each recipe's `setup()`
 against a recorder and fails for an installed file without an entry, an entry
 for no installed file, any other form, and a recipe it cannot evaluate. A file
 counts as installed with `dest` or `dir`, or when `r.Install`, `r.Copy`,
@@ -3147,6 +3149,256 @@ Limits:
   recipe back to 1 commits a new source count of 1, then stops with "expected a
   source without a binary": the source count is spent and nothing is built.
   Give the old content a higher version instead.
+
+## chrony (recipes/chrony)
+
+chrony 4.9 from the upstream tarball, built with the stage-2 toolchain of
+`localhost@warren:1` and `:1-devel`. It is the first real service package and is
+listed in `services.txt` as `release`, after the handlers and the test service.
+
+### Sources
+
+| File | SHA-256 |
+|---|---|
+| `chrony-4.9.tar.gz`, chrony-project.org/releases | `4924c6f530105bcd5b9e9e33c48a2ae1bfd889222c8480bc41601110efc864d0` |
+| `clknetsim-93750cc17ebe.tar.gz`, Fedora's source cache | `cc49ecc7f5d9a8165de072f07d28dfcd9383e753bf79881a1925ba6dcc98f49c` |
+
+The tarball's SHA-512 is the one in Fedora's `sources`. Its GPG signature
+(`chrony-4.9-tar-gz-asc.txt`, the key of dist-git) was checked once, on
+2026-12-25, in a throwaway `GNUPGHOME`:
+
+    gpg: Signature made Thu Aug 27 14:55:55 2026 CEST
+    gpg:                using RSA key 8F375C7E8D0EE125A3D3BD51537E2B76F7680DAC
+    gpg: Good signature from "Miroslav Lichvar <mlichvar@redhat.com>" [unknown]
+    gpg: WARNING: This key is not certified with a trusted signature!
+
+The key is the one Fedora ships; nothing else certifies it here.
+
+Fedora's spec names `gitlab.com/chrony/clknetsim/-/archive/master/...`, which
+now serves a newer master, and neither of GitLab's archive URLs gives the bytes
+of Fedora's SHA-512. The recipe takes the file from Fedora's source cache. It
+holds the same files as GitLab's archive of commit 93750cc17ebe:
+
+    mkdir a b
+    tar -xzf gitlab.tar.gz -C a --strip-components=1
+    tar -xzf clknetsim.tar.gz -C b --strip-components=1
+    diff -r a b && echo identical
+    identical
+
+`gitlab.tar.gz` is
+`https://gitlab.com/chrony/clknetsim/-/archive/93750cc17ebe/clknetsim-93750cc17ebe.tar.gz`.
+
+### Build
+
+Build requirements: those of the stage-2 recipes (gcc, glibc, binutils and
+kernel headers by component), `libcap-devel` and `libseccomp-devel` from
+`fc45-devel`, and `warren-tag-handlers`. `pkg-config` comes as a dependency of
+the `-devel` packages (`pkgconf-pkg-config`). No other package was added. g++
+is used for clknetsim only.
+
+One change to the test harness: `clknetsim.bash` looks for the programs with
+`which`, which the chroot does not have, and then **all 69 simulation tests
+fail** with `can't find chronyd in PATH` (the first dry run did). The recipe
+replaces it with the shell's `command -v`.
+
+configure is chrony's own script, not autoconf's. Compared with Fedora's spec:
+
+| Option | Why |
+|---|---|
+| `--prefix --sysconfdir --localstatedir --bindir --mandir --docdir` | said outright: it takes no `--build`, `--host` or `--libdir` |
+| `--sbindir=/usr/bin` | `/usr/sbin` is a link of the `filesystem` package, and Fedora's rpm has `/usr/bin/chronyd` too. The unit's `ExecStart=/usr/sbin/chronyd` works through the link |
+| `--disable-nts --without-gnutls` | no gnutls |
+| `--without-nettle --without-nss --without-tomcrypt` | no crypto library |
+| `--without-editline` | no libedit |
+| `--with-ntp-era=0` | see below |
+
+The rest is Fedora's: `--enable-debug --enable-ntp-signd --enable-scfilter
+--chronyrundir=/run/chrony --with-user=chrony --with-chronyc-user=chrony
+--with-hwclockfile=/etc/adjtime --with-pidfile=/run/chrony/chronyd.pid
+--with-sendmail=/usr/bin/sendmail`.
+
+**NTP era.** Without `--with-ntp-era`, configure takes the time of the build and
+the result does not repeat. `0` is 1970-01-01 00:00 UTC, which is also what
+Fedora's `date -d` gives. configure prints
+`NTP time mapped to 1970-01-01T00:00:00Z/2106-02-07T06:28:16Z`.
+
+**Features**, which the cook compares with this exact line, because configure
+leaves a feature out without an error when a library is not found:
+
+    chronyd (chrony) version 4.9 (+CMDMON +REFCLOCK +RTC +PRIVDROP +SCFILTER +SIGND -NTS -SECHASH +IPV6 +DEBUG)
+    chronyc (chrony) version 4.9 (-READLINE -SECHASH +IPV6 +DEBUG)
+
+What a user notices against Fedora's chrony:
+
+- **No NTS**: time from the default pool is not authenticated.
+- **No SECHASH**: symmetric keys in `chrony.keys` can be MD5 only, no SHA and no
+  AES-CMAC.
+- No PPS reference clock (no `sys/timepps.h`, which is in `pps-tools`).
+- `chronyc` has no line editing or history.
+
+NTS and the stronger hashes need gnutls and nettle: a follow-up.
+
+**Hardening.** The stage-2 recipes add no flags of their own beyond gcc's branch
+protection, and Warren's gcc does not make PIE by default. chrony's configure
+adds hardening only when `CFLAGS` is empty, and Conary sets it. The configure
+command therefore gets `CFLAGS` with `%(cflags)s -D_FORTIFY_SOURCE=3 -fPIE
+-fstack-protector-strong -fstack-clash-protection` and
+`LDFLAGS='-pie -Wl,-z,relro,-z,now'`. Not in the recipe's environment: clknetsim
+takes `LDFLAGS` from there, and with `-pie` its shared object does not link.
+The cook fails unless `chronyd` and `chronyc` are PIE with `BIND_NOW` and
+`GNU_RELRO`, and `check-branch-protection.sh` reports
+`2 programs and shared libraries, 2 marked, 0 named exceptions`.
+
+**Warnings of the log.** No missing build requirement is reported. Conary prints
+`Failed to find possible build requirement for path "./configure"`,
+`"./chronyd"` and `"for"`: its guess for the first word of an `r.Run`, here the
+package's own programs and a shell keyword. `/etc/shadow created as
+/etc/shadow.rpmnew` and the `/afs` message are those of every rMake chroot.
+
+**SELinux.** Fedora adds a `SELinuxContext=` line to
+`chronyd-restricted.service`. Warren has no decision on a policy yet: left out.
+
+### Tests of the build
+
+`CLKNETSIM_RANDOM_SEED=24508 make quickcheck`, the seed of Fedora's spec. The
+cook fails on a failing test and also when the counts change: `quickcheck`
+succeeds with every simulation test skipped when clknetsim is missing.
+
+| Part | Result | Skips |
+|---|---|---|
+| unit | 18 pass, 8 skip | `cmac`, `siv` and `nts_ke_client`, `nts_ke_server`, `nts_ke_session`, `nts_ntp_auth`, `nts_ntp_client`, `nts_ntp_server`: CMAC and NTS are not built |
+| simulation | 70 tests: 69 passed, 0 failed, 1 skipped | `139-nts`: NTS is not built |
+| system | 17 tests, all skipped | `001`-`099` (11 tests) need root, which the build is not; `100`-`199` (6) change the clock or the system and upstream skips them unless asked |
+
+The seccomp filter is therefore not exercised by the build. It loads in the
+scratch root run below.
+
+### Packaged files
+
+Sources of the service files: `chronyd.service`, `chronyd-restricted.service`,
+`chrony-wait.service`, `logrotate.d/chrony` and `chrony.conf` are the
+tarball's `examples/` (upstream, chrony 4.9, GPL-2.0-only; the recipe pins
+their hashes); `chrony.sysusers` and `chrony.tmpfiles` are Fedora's, commit
+80c06117ad428ef728136913fb169fb270c5e586, unchanged; `chrony-keys.conf` is
+Warren's.
+
+Against `chrony-4.9-1.fc45.aarch64.rpm` (the test holds the whole table):
+
+| File | Difference |
+|---|---|
+| `chrony.conf` | upstream's `pool pool.ntp.org iburst`, not `2.fedora.pool.ntp.org` (that vendor zone is Fedora's; the `2.` names also answer with IPv6 addresses); no `sourcedir /run/chrony-dhcp`. `leapseclist` enabled, as Fedora |
+| `chrony.keys` | empty `0640` `root:root`, Fedora's is a `%ghost` `root:chrony`; see below |
+| `tmpfiles.d/chrony-keys.conf` | new: `z /etc/chrony.keys 0640 root chrony -` |
+| `chronyd-restricted.service` | no `SELinuxContext=` |
+| `dhclient.d/chrony.sh`, the two NetworkManager dispatcher scripts | left out: Warren has neither |
+| `/var/lib/chrony` (with `drift`, `rtc`), `/var/log/chrony` | ghosts in the rpm; `tmpfiles.d` makes the directories, chronyd the files |
+| `/usr/lib/.build-id` | rpm's |
+
+`sysconfig/chronyd` (`OPTIONS="-F 2"`), `ntp-units.d/50-chronyd.list`,
+`logrotate.d/chrony`, the units, `FAQ`, `NEWS`, `README`,
+`chrony.keys.example`, `COPYING` and the man pages are as Fedora ships them.
+`r.AutoDoc` is off: it added a second copy of the documents, `INSTALL` and the
+READMEs of `contrib` and clknetsim.
+
+**A public release of Warren needs its own vendor zone from the NTP pool**
+(https://www.ntppool.org/vendors.html) before it ships `pool.ntp.org` as the
+default.
+
+The package requires `tzdata:rpm` for the `leapseclist` line, a trove
+requirement because the capsule provides no `file:` for
+`/usr/share/zoneinfo/leap-seconds.list`. It must change when tzdata is built
+from source. It does not require `warren-tag-handlers`: install that first or
+with it, and `redhat-systemd-presets-common` (see "Units: presets and the known
+list").
+
+### Handlers and the key file
+
+`90-default.preset` enables `chronyd.service` and disables
+`systemd-timesyncd.service`; `chronyd-restricted` (which conflicts with
+`chronyd`) and `chrony-wait` stay disabled by `99-default-disable`.
+`chronyd.service` is `Type=notify`: a `chronyd` that fails at start makes the
+`try-restart` of an update fail, and `30-units` then reports
+`the restart of ... failed` and `is not active` and exits 1. A first install
+starts nothing. This is from the handler and its tests; no update of chrony on a
+running system has been tried.
+
+`/etc/chrony.keys`:
+
+- Conary writes it `0600` and then sets `0640`: never readable by others.
+- Until `20-tmpfiles` runs it is `root:root`, and `chronyd` cannot read it.
+  In a root without `/proc` that is until the first boot.
+- The `z` line runs again at every boot: another mode or group set by hand is
+  reset.
+- An update keeps content, mode and group. `conary verify` lists the file from
+  the installation on, for the group (`--->  +999`, or the name the system
+  running Conary has for that id).
+- **Removing the package deletes an edited key file**, without a message or a
+  copy.
+- A merge conflict would write `/etc/chrony.keys.conflicts` as `0644` with
+  shipped lines only; the shipped file is empty.
+
+### Dry run and a scratch root (2026-12-25)
+
+From the `conary` checkout; nothing is committed:
+
+    devenv/run-rmake --root env REPO_MODE=hosted STAGE=test DRY_RUN_ONLY=chrony \
+        KEEP_DRY_CHANGESET=/distro/work/chrony-dry.ccs \
+        bash /distro/build-source.sh /distro/work </dev/null
+
+It passed in 146 s; the chroot holds no capsule of the toolchain. The changeset
+was then installed into a scratch root that holds the handlers, Fedora's presets
+and the dev container's systemd tools and libraries (not the capsules of
+glibc, libcap and libseccomp), with `/proc` mounted:
+
+    # /usr/bin/chronyd -v (exit 0)
+    chronyd (chrony) version 4.9 (+CMDMON +REFCLOCK +RTC +PRIVDROP +SCFILTER +SIGND -NTS -SECHASH +IPV6 +DEBUG)
+    # /usr/bin/chronyd -p (exit 0)
+    pool pool.ntp.org iburst
+    driftfile /var/lib/chrony/drift
+    makestep 1.0 3
+    rtcsync
+    ntsdumpdir /var/lib/chrony
+    leapseclist /usr/share/zoneinfo/leap-seconds.list
+    logdir /var/log/chrony
+    # /usr/bin/chronyc -v (exit 0)
+    chronyc (chrony) version 4.9 (-READLINE -SECHASH +IPV6 +DEBUG)
+    /etc/chrony.keys 0o100640 0 999
+    /etc/chrony.conf 0o100644 0 0
+    /var/lib/chrony 0o40750 999 999
+    /var/log/chrony 0o40750 999 999
+    chrony:x:999:999:chrony system user:/var/lib/chrony:/sbin/nologin
+    chronyd.service enabled
+    chronyd-restricted.service disabled
+    chrony-wait.service disabled
+
+With `/dev/null` and `/dev/urandom` added, `chronyd -d -x -F 2` (`-x`: the clock
+is not touched) ran for three seconds:
+
+    # chronyc tracking (exit 0)
+    Reference ID    : 00000000 ()
+    Stratum         : 0
+    Leap status     : Not synchronised
+    (further lines of chronyc tracking left out)
+    # /usr/bin/chronyd -d -x -F 2 (exit 0)
+    2026-12-24T23:34:39Z chronyd version 4.9 starting (+CMDMON +REFCLOCK +RTC +PRIVDROP +SCFILTER +SIGND -NTS -SECHASH +IPV6 +DEBUG)
+    2026-12-24T23:34:39Z Disabled control of system clock
+    2026-12-24T23:34:39Z Failed to open leap seconds list /usr/share/zoneinfo/leap-seconds.list
+    2026-12-24T23:34:39Z Leap second list /usr/share/zoneinfo/leap-seconds.list failed check, ignoring
+    2026-12-24T23:34:39Z Loaded seccomp filter (level 2)
+    2026-12-24T23:34:42Z chronyd exiting
+
+The scratch root has no tzdata, hence the leap seconds lines. No server was
+reached.
+
+### Tests (tests/test_chrony_recipe.py)
+
+The recipe's text; the file list, modes, owners, tags and requirements of the
+dry run's changeset (two listings in `tests/fixtures/chrony`, to be taken again
+when the recipe changes what it packages) against Fedora's rpm; and, in scratch
+roots, a package made of the recipe's own service files with a stand-in program.
+The scratch part needs root and `/proc`:
+
+    devenv/run-rmake --root sh -c 'cd /distro && python3 -m pytest -q -p no:cacheprovider tests/test_chrony_recipe.py'
 
 ## Configuration files (tests/test_config_files.py)
 

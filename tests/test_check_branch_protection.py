@@ -1,4 +1,4 @@
-"""recipes/{m4,gmp,mpfr,libmpc,binutils,glibc,gcc}/check-branch-protection.sh:
+"""recipes/{m4,gmp,mpfr,libmpc,binutils,glibc,gcc,chrony}/check-branch-protection.sh:
 the BTI, PAC and GCS marking of the files a cook installs, run on small fixtures
 of readelf's formats with a fake readelf, and once with the real tools."""
 import os
@@ -23,7 +23,7 @@ tail -n +2 "$f"
 
 def test_every_copy_is_the_same_file():
     texts = set()
-    for n in REBUILT:
+    for n in REBUILT + ["chrony"]:
         with open(os.path.join(HERE, "recipes", n,
                                "check-branch-protection.sh")) as f:
             texts.add(f.read())

@@ -1,0 +1,235 @@
+# chrony, the NTP client and server, built from the upstream release tarball
+# with the stage-2 toolchain.  Not generated: written by hand for Warren,
+# tracked by hand.  docs/build-notes.md compares the result with Fedora's
+# package and explains each difference.
+#
+# Source: chrony-4.9.tar.gz from chrony-project.org, the version of Fedora 45.
+# Its upstream GPG signature was checked once (key 8F375C7E8D0EE125A3D3BD51537E2B76F7680DAC)
+# and its SHA-512 is the one in Fedora dist-git's file "sources".  The tests
+# need clknetsim (gitlab.com/chrony/clknetsim, commit 93750cc17ebe as Fedora),
+# taken from Fedora's source cache: GitLab's archive of that commit holds the
+# same files, but not the same bytes.  Conary's source actions have no SHA-256
+# keyword, so the recipe checks both hashes itself, before anything is
+# extracted; a mismatch fails the cook.
+#
+# Patches: none to chrony.  clknetsim.bash finds the programs it simulates
+# with `which`, which the chroot does not have: the recipe makes it the shell's
+# own `command -v`.
+#
+# Files from the tarball's examples directory, unchanged: chronyd.service,
+# chronyd-restricted.service, chrony-wait.service and the logrotate file.
+# chrony.conf is chrony.conf.example2 with the leapseclist line enabled; its
+# pool is upstream's pool.ntp.org, not Fedora's vendor zone.  Their hashes are
+# checked as well, because the tests hold copies of them.
+#
+# make quickcheck runs in the cook, and its counts of passed and skipped tests
+# must be the ones written below.
+
+
+class Chrony(CPackageRecipe):
+    name = 'chrony'
+    version = '4.9'
+    sha256 = '4924c6f530105bcd5b9e9e33c48a2ae1bfd889222c8480bc41601110efc864d0'
+    clknetsim_sha256 = \
+        'cc49ecc7f5d9a8165de072f07d28dfcd9383e753bf79881a1925ba6dcc98f49c'
+
+    # the files of this recipe's directory: committed with the recipe, pinned
+    # here so that a change of one is a change of the recipe
+    local_sha256 = {
+        'check-branch-protection.sh':
+            'd6b609a8dd68d334abe6e86c2d7a2a6622cc5b96ad154ab3e3eee12d6060883d',
+        'chrony-keys.conf':
+            '4b86939ab1ccdb6c3f8ff63d966d6c42c63f19447e6152419b8fbf7c9c346109',
+        'chrony.sysusers':
+            '130421e945331612d0d0d97b03b8c2ba3d11241d6f4c932695ec00509ba14426',
+        'chrony.tmpfiles':
+            'f56bfbf00bd1c7639dbd839aa3caae98e021d23ec237b4f3e7a45bac0b807be9',
+    }
+
+    # the files of the tarball that are installed
+    examples_sha256 = {
+        'chrony-wait.service':
+            '0b2e66c4d562bf520286c0a7dbe720460e13087f0c1fb9bf8da98c360bdd7c4f',
+        'chrony.conf.example2':
+            '0b8025a265bc653b2323388c71faf598f4ea13b54c2cc067be502100835fb653',
+        'chrony.logrotate':
+            'aee9a5b8addf07ad4a0241cd19ccf06062d884014580a37889f737250e731045',
+        'chronyd-restricted.service':
+            'f9b1a77ccc440df2f7b433d5c1140dc201a8b246d7e35474dbe6eba03244d03e',
+        'chronyd.service':
+            '88f99a190a2a44caceeb24685453155be4292313a1a07a0a504cc924f5ad413e',
+    }
+
+    file_origins = {
+        'chrony.sysusers':
+            'Fedora rpms/chrony 80c06117ad428ef728136913fb169fb270c5e586, GPL-2.0-only',
+        'chrony.tmpfiles':
+            'Fedora rpms/chrony 80c06117ad428ef728136913fb169fb270c5e586, GPL-2.0-only',
+        'chrony-keys.conf': 'Warren',
+    }
+
+    # Build requirements by package name, as the stage-2 recipes name them: the
+    # toolchain of localhost@warren:1 by component, C++ only for clknetsim.
+    # libcap-devel and libseccomp-devel are capsules on
+    # localhost@bootstrap:fc45-devel.  warren-tag-handlers tags the service
+    # files.
+    clearBuildReqs()
+    buildRequires = [
+        'gcc:runtime',
+        'gcc:devel',
+        'gcc:devellib',
+        'gcc:lib',
+        'glibc:runtime',
+        'glibc:lib',
+        'glibc:devel',
+        'glibc:devellib',
+        'binutils:runtime',
+        'binutils:lib',
+        'kernel-headers:devel',
+        'libcap-devel',
+        'libseccomp-devel',
+        'warren-tag-handlers',
+        'make',
+        'conary',
+        'conary-policy',
+        'python3',
+        'bash',
+        'coreutils',
+        'filesystem',
+        'findutils',
+        'gawk',
+        'grep',
+        'sed',
+        'tar',
+        'xz',
+        'gzip',
+        'diffutils',
+    ]
+
+    def setup(r):
+        r.macros.sha256 = r.sha256
+        files = dict(r.local_sha256)
+        files['clknetsim-93750cc17ebe.tar.gz'] = r.clknetsim_sha256
+        r.macros.sums = ''.join('%s  %s\\n' % (h, f) for f, h in
+                                sorted(files.items()))
+        r.macros.examples = ''.join('%s  examples/%s\\n' % (h, f) for f, h in
+                                    sorted(r.examples_sha256.items()))
+        # eu-strip is not in the chroot, and the Strip policy would skip
+        r.macros.strip = 'strip -g'
+        # the tarballs are not extracted by addSource
+        r.addSource('https://chrony-project.org/releases/chrony-%(version)s.tar.gz')
+        r.addSource('https://src.fedoraproject.org/repo/pkgs/rpms/chrony/'
+                    'clknetsim-93750cc17ebe.tar.gz/sha512/'
+                    '74afca527d3de2538552ca07ba59fcdb8f727fce606498de5f40cf97df95e2d2'
+                    'fa40f1540040519c871ada4f131a9871f9d4845d57765eb7a7cf94e8f596bcce/'
+                    'clknetsim-93750cc17ebe.tar.gz')
+        for f in sorted(r.local_sha256):
+            r.addSource(f)
+        r.Run("printf '%(sha256)s  chrony-%(version)s.tar.gz\\n%(sums)s' | sha256sum -c -")
+        r.Run('tar -xzf chrony-%(version)s.tar.gz --strip-components=1 && '
+              'mkdir test/simulation/clknetsim && '
+              'tar -xzf clknetsim-93750cc17ebe.tar.gz --strip-components=1 '
+              '-C test/simulation/clknetsim')
+        r.Run("printf '%(examples)s' | sha256sum --check -")
+        r.Run("sed -i 's/if ! which /if ! command -v /' "
+              'test/simulation/clknetsim/clknetsim.bash && '
+              "grep -q 'if ! command -v ' test/simulation/clknetsim/clknetsim.bash")
+        # what builds this package
+        r.Run('gcc --version | head -n 1 && g++ --version | head -n 1 && '
+              'as --version | head -n 1 && ld --version | head -n 1 && '
+              'conary query --full-versions gcc:runtime binutils:runtime '
+              'glibc:lib && sha256sum /usr/lib64/libc.so.6')
+
+        # configure adds its hardening flags only when CFLAGS is empty, and
+        # Conary sets it: they are given here, to configure alone.  -pie in
+        # the environment would break the link of clknetsim.so.  chrony's
+        # configure is not autoconf's and takes these options only
+        r.Run("CFLAGS='%(cflags)s -D_FORTIFY_SOURCE=3 -fPIE "
+              "-fstack-protector-strong -fstack-clash-protection' "
+              "LDFLAGS='-pie -Wl,-z,relro,-z,now' ./configure "
+              '--prefix=/usr --sysconfdir=/etc --localstatedir=/var '
+              '--bindir=%(bindir)s --sbindir=%(bindir)s --mandir=%(mandir)s '
+              '--docdir=%(datadir)s/doc/chrony --chronyrundir=/run/chrony '
+              '--enable-debug --enable-ntp-signd --enable-scfilter '
+              '--disable-nts --without-editline --without-nettle '
+              '--without-gnutls --without-nss --without-tomcrypt '
+              '--with-user=chrony --with-chronyc-user=chrony '
+              '--with-hwclockfile=/etc/adjtime '
+              '--with-pidfile=/run/chrony/chronyd.pid '
+              '--with-sendmail=/usr/bin/sendmail --with-ntp-era=0')
+        r.Make()
+        # configure leaves a feature out without an error when a library is
+        # not found: the line must be exactly this one
+        r.Run("./chronyd -v && ./chronyc -v && "
+              "./chronyd -v | grep -qxF 'chronyd (chrony) version 4.9 "
+              "(+CMDMON +REFCLOCK +RTC +PRIVDROP +SCFILTER +SIGND -NTS "
+              "-SECHASH +IPV6 +DEBUG)'")
+        r.Run('for p in chronyd chronyc; do '
+              'readelf -hldW $p > $p.elf && '
+              "grep -q 'Type: *DYN' $p.elf && grep -q GNU_RELRO $p.elf && "
+              "grep -q 'FLAGS_1.*NOW' $p.elf && grep -q 'FLAGS_1.*PIE' $p.elf "
+              '|| { cat $p.elf; echo "$p is not hardened"; exit 1; }; done')
+
+        # the simulation tests are skipped, and quickcheck still succeeds,
+        # when clknetsim is not there
+        r.Make('-C test/simulation/clknetsim')
+        r.Run('test -x test/simulation/clknetsim/clknetsim && '
+              'test -f test/simulation/clknetsim/clknetsim.so')
+        r.Run('CLKNETSIM_RANDOM_SEED=24508 make quickcheck > quickcheck.log '
+              '2>&1 || { cat quickcheck.log; exit 1; }; cat quickcheck.log')
+        # skipped unit tests: CMAC and NTS, which are not built.  Simulation:
+        # 139-nts alone.  System tests: the 0xx need root, the 1xx change the
+        # clock or the system and upstream skips them unless asked
+        r.Run("test \"$(sed -n 's/^Testing \\([^ ]*\\) .*SKIP.*/\\1/p' "
+              'quickcheck.log | xargs)" = "cmac nts_ke_client nts_ke_server '
+              'nts_ke_session nts_ntp_auth nts_ntp_client nts_ntp_server siv"')
+        r.Run("test \"$(grep -E '^  (TOTAL|PASSED|FAILED|SKIPPED) ' "
+              'quickcheck.log | sed -E \'s/^ +//; s/ +/ /g; '
+              "s/^(SKIPPED 17) .*/\\1/; s/^(FAILED 0) .*/\\1/' | "
+              'paste -sd,)" = "TOTAL 70,PASSED 69,FAILED 0,SKIPPED 1 (139-nts),'
+              'TOTAL 17,PASSED 0,FAILED 0,SKIPPED 17"')
+
+        r.MakeInstall()
+        # tmpfiles.d makes the directory, with its owner
+        r.Run('rmdir %(destdir)s%(localstatedir)s/lib/chrony')
+
+        for unit in ('chronyd.service', 'chronyd-restricted.service',
+                     'chrony-wait.service'):
+            r.Install('examples/' + unit,
+                      '%(prefix)s/lib/systemd/system/', mode=0o644)
+        r.Install('examples/chrony.logrotate',
+                  '%(sysconfdir)s/logrotate.d/chrony', mode=0o644)
+        r.Run("sed 's/^#\\(leapseclist \\)/\\1/' examples/chrony.conf.example2 "
+              '> chrony.conf && '
+              "grep -qx 'leapseclist /usr/share/zoneinfo/leap-seconds.list' "
+              'chrony.conf && '
+              "grep -qx 'pool pool.ntp.org iburst' chrony.conf")
+        r.Install('chrony.conf', '%(sysconfdir)s/chrony.conf', mode=0o644)
+        r.Install('chrony.sysusers',
+                  '%(prefix)s/lib/sysusers.d/chrony.conf', mode=0o644)
+        r.Install('chrony.tmpfiles',
+                  '%(prefix)s/lib/tmpfiles.d/chrony.conf', mode=0o644)
+        r.Install('chrony-keys.conf', '%(prefix)s/lib/tmpfiles.d/', mode=0o644)
+
+        # empty, and never readable by others; chrony-keys.conf sets the group
+        r.Create('%(sysconfdir)s/chrony.keys', mode=0o640)
+        r.Create('%(sysconfdir)s/sysconfig/chronyd', contents=
+                 '# Command-line options for chronyd\nOPTIONS="-F 2"\n')
+        r.Create('%(prefix)s/lib/systemd/ntp-units.d/50-chronyd.list',
+                 contents='chronyd.service\n')
+
+        r.Install('COPYING', '%(datadir)s/licenses/chrony/', mode=0o644)
+        for doc in ('FAQ', 'NEWS', 'README', 'examples/chrony.keys.example'):
+            r.Install(doc, '%(datadir)s/doc/chrony/', mode=0o644)
+        # those are the documentation: not the second copy, INSTALL and the
+        # READMEs of contrib and clknetsim that the policy would add
+        r.AutoDoc(exceptions='/')
+
+        r.TagSpec('unit-program', '%(bindir)s/chronyd')
+        # the leapseclist line of chrony.conf reads a file of tzdata, a capsule
+        # that provides no file: requirement for it.  This line changes when
+        # tzdata is built from source
+        r.Requires('tzdata:rpm', r'%(sysconfdir)s/chrony\.conf')
+
+        # every program installed here is marked BTI, PAC and GCS
+        r.Run('sh check-branch-protection.sh %(destdir)s')

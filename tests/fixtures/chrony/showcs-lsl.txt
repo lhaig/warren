@@ -1,0 +1,21 @@
+-rw-r--r--    1 root     root         1536 2026-12-24 23:33:32 UTC /etc/chrony.conf {config}
+-rw-r-----    1 root     root            0 2026-12-24 23:33:32 UTC /etc/chrony.keys {config}
+-rw-r--r--    1 root     root          160 2026-08-27 12:38:15 UTC /etc/logrotate.d/chrony {config}
+-rw-r--r--    1 root     root           50 2026-12-24 23:33:32 UTC /etc/sysconfig/chronyd {config}
+-rw-r--r--    1 root     root        17987 2026-08-27 12:38:15 UTC /usr/share/licenses/chrony/COPYING
+-rw-r--r--    1 root     root        19915 2026-12-24 23:33:32 UTC /usr/share/man/man1/chronyc.1.gz
+-rw-r--r--    1 root     root        48975 2026-12-24 23:33:32 UTC /usr/share/man/man5/chrony.conf.5.gz
+-rw-r--r--    1 root     root         4271 2026-12-24 23:33:32 UTC /usr/share/man/man8/chronyd.8.gz
+-rw-r--r--    1 root     root           16 2026-12-24 23:33:32 UTC /usr/lib/systemd/ntp-units.d/50-chronyd.list
+-rw-r--r--    1 root     root         1081 2026-08-27 12:38:15 UTC /usr/lib/systemd/system/chrony-wait.service {units}
+-rw-r--r--    1 root     root         1779 2026-08-27 12:38:15 UTC /usr/lib/systemd/system/chronyd-restricted.service {units}
+-rw-r--r--    1 root     root         1568 2026-08-27 12:38:15 UTC /usr/lib/systemd/system/chronyd.service {units}
+-rw-r--r--    1 root     root          132 2026-12-24 23:32:26 UTC /usr/lib/sysusers.d/chrony.conf {sysusers}
+-rw-r--r--    1 root     root          183 2026-12-24 23:32:26 UTC /usr/lib/tmpfiles.d/chrony-keys.conf {tmpfiles}
+-rw-r--r--    1 root     root          148 2026-12-24 23:32:26 UTC /usr/lib/tmpfiles.d/chrony.conf {tmpfiles}
+-rwxr-xr-x    1 root     root       155312 2026-12-24 23:33:32 UTC /usr/bin/chronyc
+-rwxr-xr-x    1 root     root       476584 2026-12-24 23:33:32 UTC /usr/bin/chronyd {unit-program}
+-rw-r--r--    1 root     root        61058 2026-08-27 12:55:51 UTC /usr/share/doc/chrony/FAQ
+-rw-r--r--    1 root     root        42851 2026-08-27 12:38:15 UTC /usr/share/doc/chrony/NEWS
+-rw-r--r--    1 root     root         5721 2026-08-27 12:38:15 UTC /usr/share/doc/chrony/README
+-rw-r--r--    1 root     root          666 2026-08-27 12:38:15 UTC /usr/share/doc/chrony/chrony.keys.example

@@ -1,0 +1,67 @@
+chrony=4.9-0.1-1
+  Provides:
+    trove: chrony
+
+  Requires:
+     None
+
+  chrony:config=4.9-0.1-1
+    Provides:
+      trove: chrony:config
+
+    Requires:
+      trove: tzdata:rpm
+
+  chrony:data=4.9-0.1-1
+    Provides:
+      trove: chrony:data
+
+    Requires:
+       None
+
+  chrony:debuginfo=4.9-0.1-1
+    Provides:
+      trove: chrony:debuginfo
+
+    Requires:
+       None
+
+  chrony:doc=4.9-0.1-1
+    Provides:
+      trove: chrony:doc
+
+    Requires:
+       None
+
+  chrony:lib=4.9-0.1-1
+    Provides:
+      trove: chrony:lib
+
+    Requires:
+      trove: chrony:config
+      trove: chrony:data
+
+  chrony:runtime=4.9-0.1-1
+    Provides:
+      file: /usr/bin/chronyc
+      file: /usr/bin/chronyd
+      trove: chrony:runtime
+
+    Requires:
+      abi: ELF64(SysV aarch64)
+      trove: chrony:config
+      trove: chrony:data
+      trove: chrony:lib
+      soname: ELF64/ld-linux-aarch64.so.1(GLIBC_2.17 SysV aarch64)
+      soname: ELF64/libc.so.6(GLIBC_2.17 GLIBC_2.25 GLIBC_2.27 GLIBC_2.33 GLIBC_2.34 GLIBC_2.38 GLIBC_2.42 SysV aarch64)
+      soname: ELF64/libcap.so.2(SysV aarch64)
+      soname: ELF64/libm.so.6(GLIBC_2.17 GLIBC_2.29 SysV aarch64)
+      soname: ELF64/libseccomp.so.2(SysV aarch64)
+
+  chrony:supdoc=4.9-0.1-1
+    Provides:
+      trove: chrony:supdoc
+
+    Requires:
+       None
+
