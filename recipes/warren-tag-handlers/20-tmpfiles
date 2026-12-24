@@ -1,0 +1,23 @@
+#!/usr/bin/bash
+# Tag handler for /usr/lib/tmpfiles.d/*.conf: creates the directories and files
+# of the files Conary names.  Its name sorts after 10-sysusers, which creates
+# the users they belong to.  See the tag description "tmpfiles".
+set -euo pipefail
+
+[ "${1-} ${2-}" = "files update" ] || exit 0
+. /usr/lib/warren/warren-tags.sh
+
+read_names /usr/lib/tmpfiles.d .conf
+keep_effective tmpfiles.d
+# without a name systemd-tmpfiles processes every file on the system
+[ ${#names[@]} -gt 0 ] || exit "$status"
+
+# systemd-tmpfiles refuses to run in a chroot without /proc (an image being
+# installed): the boot does the work then
+if [ ! -e /proc/self/stat ]; then
+    say "/proc is not mounted: the directories of ${names[*]} will be created at boot by systemd-tmpfiles-setup.service"
+    exit "$status"
+fi
+# no --boot: lines marked "!" are for the boot only
+systemd-tmpfiles --create -- "${names[@]}" || status=$?
+exit "$status"

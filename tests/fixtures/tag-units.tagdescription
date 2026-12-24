@@ -1,0 +1,5 @@
+# Tag description of the stand-in units handler of the handler order tests.
+file        /usr/libexec/conary/tags/30-units
+implements  files update
+datasource  stdin
+include     %(prefix)s/lib/systemd/system/[^/]*

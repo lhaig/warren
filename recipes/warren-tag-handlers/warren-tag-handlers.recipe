@@ -1,0 +1,46 @@
+# Warren's tag handlers: service integration for source-built packages.  A
+# recipe gets it by build-requiring this package: its sysusers.d and
+# tmpfiles.d files are then tagged, and installing it calls the handlers.
+#
+# The handlers run in the order of their file names: 10-sysusers, then
+# 20-tmpfiles; 30- is for units.  warren-tags.sh, which they share, is in
+# /usr/lib/warren: every file in the handler directory is taken to be a
+# handler, and /usr/libexec may hold programs only.
+
+
+class WarrenTagHandlers(PackageRecipe):
+    name = 'warren-tag-handlers'
+    version = '1.0'
+
+    # shell scripts and text: nothing is compiled
+    clearBuildReqs()
+    buildRequires = [
+        'conary',
+        'conary-policy',
+        'python3',
+        'bash',
+        'coreutils',
+        'filesystem',
+        'findutils',
+        'gawk',
+        'grep',
+        'sed',
+    ]
+
+    def setup(r):
+        for handler in ('10-sysusers', '20-tmpfiles'):
+            r.addSource(handler, dest='%(taghandlerdir)s/', mode=0o755)
+        r.addSource('warren-tags.sh', dest='%(prefix)s/lib/warren/',
+                    mode=0o644)
+        for tag in ('sysusers', 'tmpfiles'):
+            r.addSource(tag, dest='%(tagdescriptiondir)s/', mode=0o644)
+
+        # by path, not by package name: the capsules provide their programs as
+        # files, and so does a systemd built from source
+        r.Requires('file: %(bindir)s/systemd-sysusers',
+                   '%(taghandlerdir)s/10-sysusers')
+        r.Requires('file: %(bindir)s/systemd-tmpfiles',
+                   '%(taghandlerdir)s/20-tmpfiles')
+        # for the units handler
+        r.Requires('file: %(bindir)s/systemctl',
+                   '%(prefix)s/lib/warren/warren-tags.sh')

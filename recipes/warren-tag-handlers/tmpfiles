@@ -1,0 +1,12 @@
+# Tag description: /usr/lib/tmpfiles.d/*.conf, handled by 20-tmpfiles.
+#
+# Do not add "implements handler update" (nor to another Warren service tag).
+# Conary makes every "handler update" call of a job before any "files update"
+# call, so updating one handler package would run that handler ahead of the
+# others: directories before their users exist.  Without it Conary calls
+# "files update" with every tagged file instead, and all handlers run in the
+# order of their file names.
+file        /usr/libexec/conary/tags/20-tmpfiles
+implements  files update
+datasource  stdin
+include     %(prefix)s/lib/tmpfiles.d/[^/]*\.conf

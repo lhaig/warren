@@ -9,9 +9,21 @@ script.
 ``run(workdir, scenarios)`` runs this file in a subprocess, because cooking and
 installing change process-wide Conary state.  A scenario is a list of steps:
 ["update", "name=version", "-name", ...] (one update job; "-name" erases),
-["rollback"] (the newest one), ["write", path, text] (an edit in the root) and
-["threshold", n] (cfg.updateThreshold).  Each update and rollback step returns
-{"step", "log", "errors", "jobs"}.
+["rollback"] (the newest one), ["write", path, text, mode] (an edit in the
+root; mode optional) and ["threshold", n] (cfg.updateThreshold).  Each update
+and rollback step returns {"step", "log", "errors", "jobs"}; "errors" also
+holds handler and script output, as "handler TAG: line".
+
+For looking into a root and preparing it: ["symlink", target, path],
+["devnull"] (a /dev/null node, root only), ["proc"] (mount /proc there until the
+scenario ends; where that is refused, the scenario is in "skipped" instead),
+["stat", path...] returning {"stat": {path: None or [mode, uid, gid,
+text or None]}}, ["run", handler, stdin] (chrooted "handler files update")
+returning {"status", "output"}, ["tags", package] returning {"tags": {path:
+[tag...]}} of the installed package, and ["unmet", package, [provider...]]
+returning {"requires", "unmet"} from the repository.
+
+What is cooked is data too: see ``run``.
 
 Conary skips handlers for a root other than "/" unless the uid is 0.  Without
 root, os.getuid and os.lchown are patched while installing; chroot() itself is
@@ -21,7 +33,9 @@ and calls handlers a second time.
 """
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -108,12 +122,23 @@ def read_json(path):
         return json.load(f)
 
 
-def run(workdir, scenarios):
+def run(workdir, scenarios, packages=PACKAGES, groups=GROUPS, recipes=(),
+        binaries=(), tags_from=(), tagged=()):
     """Run ``scenarios`` ({name: steps}); returns {"skip": reason} or
-    {"root": bool, "scenarios": {name: [step results]}}."""
+    {"root": bool, "scenarios": {name: [step results]},
+    "skipped": {name: reason}}.
+
+    Cooked, in this order: ``recipes``, real recipe directories as {"dir"} with
+    an optional new "version" and text to "append" to files ({name: text});
+    ``packages`` and ``groups``; then ``tagged``, packages cooked while the tag
+    descriptions of the installed ``tags_from`` ("name=version") are in this
+    system's /etc/conary/tags (root only, and only where that does not exist).
+    ``binaries`` are more programs every root holds."""
     workdir = os.path.realpath(str(workdir))
     with open(os.path.join(workdir, "scenarios.json"), "w") as f:
-        json.dump(scenarios, f)
+        json.dump(dict(scenarios=scenarios, packages=packages, groups=groups,
+                       recipes=recipes, binaries=binaries,
+                       tags_from=tags_from, tagged=tagged), f)
     os.mkdir(os.path.join(workdir, "tmp"))
     env = dict(os.environ, HOME=workdir, TMPDIR=os.path.join(workdir, "tmp"))
     p = subprocess.run([sys.executable, os.path.abspath(__file__), workdir],
@@ -136,17 +161,20 @@ def can_chroot(path):
     return os.waitpid(pid, 0)[1] == 0
 
 
-def make_root(root):
-    """A root holding bash, as /bin/sh and /usr/bin/sh."""
-    out = subprocess.run(["ldd", "/bin/bash"], capture_output=True, text=True,
-                         check=True).stdout
-    for path in ["/bin/bash"] + [w for w in out.split() if w.startswith("/")]:
-        os.makedirs(os.path.dirname(root + path), exist_ok=True)
-        shutil.copy(path, root + path)
+def make_root(root, binaries=()):
+    """A root holding bash, as /bin/sh, /usr/bin/sh and /usr/bin/bash, and the
+    programs ``binaries``, each with the libraries it loads."""
+    for program in ["/bin/bash"] + list(binaries):
+        out = subprocess.run(["ldd", program], capture_output=True, text=True,
+                             check=True).stdout
+        for path in [program] + [w for w in out.split() if w.startswith("/")]:
+            os.makedirs(os.path.dirname(root + path), exist_ok=True)
+            shutil.copy(path, root + path)
     os.symlink("bash", root + "/bin/sh")
-    os.makedirs(root + "/usr/bin")
+    os.makedirs(root + "/usr/bin", exist_ok=True)
     os.makedirs(root + "/usr/sbin")
     os.symlink("../../bin/bash", root + "/usr/bin/sh")
+    os.symlink("../../bin/bash", root + "/usr/bin/bash")
     os.symlink("usr/sbin", root + "/sbin")
 
 
@@ -202,28 +230,82 @@ class Scratch:
                                               ("t", "t", [], None), cfg)
 
     def cook(self, name, version, classname, body, attributes=""):
-        from conary import versions
-        from conary.build import cook, loadrecipe
         path = "%s/%s.recipe" % (self.workdir, name)
         with open(path, "w") as f:
             f.write("class Scratch(%s):\n    name = %r\n    version = %r\n"
                     "%s    clearBuildReqs()\n    def setup(r):\n%s"
                     % (classname, name, version, attributes,
                        "".join("        %s\n" % line for line in body)))
+        self.cook_file(path, version)
+
+    def cook_file(self, path, version):
+        from conary import versions
+        from conary.build import cook, loadrecipe
         loader = loadrecipe.RecipeLoader(path, self.cfg, self.repos)
         cook.cookObject(self.repos, self.cfg, [loader],
                         versions.VersionFromString(
                             "/%s/%s-1" % (LABEL, version)),
                         prep=False, allowMissingSource=True, ignoreDeps=True)
 
-    def cook_all(self):
-        for name, version, body in PACKAGES:
+    def cook_recipe(self, directory, version=None, append={}):
+        """Cook a copy of the recipe directory ``directory`` (NAME/NAME.recipe
+        and its sources)."""
+        name = os.path.basename(directory)
+        copy = os.path.join(self.workdir, "recipes",
+                            "%s-%s" % (name, version), name)
+        shutil.copytree(directory, copy)
+        path = "%s/%s.recipe" % (copy, name)
+        with open(path) as f:
+            text = f.read()
+        own = re.search(r"^    version = '(.*)'$", text, re.M)
+        if version:
+            with open(path, "w") as f:
+                f.write(text[:own.start(1)] + version + text[own.end(1):])
+        for filename, added in append.items():
+            with open(os.path.join(copy, filename), "a") as f:
+                f.write(added)
+        self.cook_file(path, version or own.group(1))
+
+    def cook_all(self, packages, groups):
+        for name, version, body in packages:
             self.cook(name, version, "PackageRecipe", body)
-        for name, version, members in GROUPS:
+        for name, version, members in groups:
             self.cook(name, version, "GroupRecipe",
                       ["r.add(%r, %r)" % tuple(m.split("=")) for m in members],
                       # the handler needs /usr/bin/sh, which nothing provides
                       "    autoResolve = False\n")
+
+    def unmet(self, package, providers):
+        """The requirements of ``package`` that neither it nor the packages
+        ``providers`` provide."""
+        from conary.deps import deps
+
+        def parts(name):
+            found = self.repos.findTrove(self.cfg.buildLabel,
+                                         (name, None, None))
+            for trove in self.repos.getTroves(found, withFiles=False):
+                yield from self.repos.getTroves(
+                    list(trove.iterTroveList(strongRefs=True)),
+                    withFiles=False)
+
+        requires, provides = deps.DependencySet(), deps.DependencySet()
+        for part in parts(package):
+            requires.union(part.getRequires())
+            provides.union(part.getProvides())
+        for name in providers:
+            for part in parts(name):
+                provides.union(part.getProvides())
+        unmet = []
+        for depClass, dep in requires.iterDeps():
+            one = deps.DependencySet()
+            one.addDep(depClass, dep)
+            if not provides.satisfies(one):
+                unmet.append(str(one))
+        return {"requires": str(requires).split("\n"), "unmet": unmet}
+
+
+class Skip(Exception):
+    """A scenario that cannot run here."""
 
 
 def callback_class():
@@ -252,12 +334,13 @@ def callback_class():
 class Root:
     """One scenario's root and the Conary client operations on it."""
 
-    def __init__(self, scratch, name):
+    def __init__(self, scratch, name, binaries=()):
         self.scratch = scratch
         self.path = os.path.join(scratch.workdir, "roots", name)
         # handlers chroot here and Conary writes here: never outside workdir
         assert os.path.realpath(self.path).startswith(scratch.workdir + os.sep)
-        make_root(self.path)
+        make_root(self.path, binaries)
+        self.proc = None
         # trove scripts are written below the configured tmpDir in the root
         os.makedirs(self.path + scratch.cfg.tmpDir)
         scratch.cfg.root = self.path
@@ -320,6 +403,66 @@ class Root:
 
         return self._client(operation)
 
+    def inside(self, path):
+        return os.path.join(self.path, path.lstrip("/"))
+
+    def mount_proc(self):
+        target = self.inside("proc")
+        os.makedirs(target, exist_ok=True)
+        # never mount anywhere but below the work directory
+        assert os.path.realpath(target).startswith(
+            self.scratch.workdir + os.sep)
+        p = subprocess.run(["mount", "-t", "proc", "proc", target],
+                           capture_output=True, text=True)
+        if p.returncode:
+            raise Skip("cannot mount /proc (use devenv/run-rmake --root): "
+                       + p.stderr.strip())
+        self.proc = target
+
+    def unmount(self):
+        if self.proc:
+            subprocess.run(["umount", self.proc], check=True)
+            self.proc = None
+
+    def stat(self, path):
+        try:
+            st = os.lstat(self.inside(path))
+        except FileNotFoundError:
+            return None
+        text = None
+        if stat.S_ISREG(st.st_mode):
+            with open(self.inside(path), encoding="latin-1") as f:
+                text = f.read()
+        return [st.st_mode, st.st_uid, st.st_gid, text]
+
+    def run_handler(self, handler, stdin):
+        def enter():
+            os.chroot(self.path)
+            os.chdir("/")
+
+        # as Conary starts it
+        p = subprocess.run([handler, "files", "update"], input=stdin,
+                           preexec_fn=enter, text=True, timeout=60,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           env={"PATH": "/sbin:/bin:/usr/sbin:/usr/bin"})
+        return {"status": p.returncode, "output": p.stdout}
+
+    def tags(self, package):
+        from conary import conaryclient
+        client = conaryclient.ConaryClient(self.scratch.cfg,
+                                           repos=self.scratch.repos)
+        try:
+            found = {}
+            for nvf in client.db.findTrove(None, (package, None, None)):
+                for part in client.db.getTrove(*nvf).iterTroveList(
+                        strongRefs=True):
+                    for item in client.db.iterFilesInTrove(
+                            *part, withFiles=True, capsules=False):
+                        found[item[1]] = sorted(item[4].tags())
+            return {"tags": found}
+        finally:
+            client.close()
+
     def step(self, step):
         kind, args = step[0], step[1:]
         if kind == "update":
@@ -327,40 +470,93 @@ class Root:
         if kind == "rollback":
             return dict(self.rollback(), step=step)
         if kind == "write":
-            path = os.path.join(self.path, args[0].lstrip("/"))
+            path = self.inside(args[0])
+            os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as f:
                 f.write(args[1])
+            if args[2:]:
+                os.chmod(path, args[2])
+        elif kind == "symlink":
+            path = self.inside(args[1])
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            os.symlink(args[0], path)
+        elif kind == "devnull":
+            os.makedirs(self.inside("dev"), exist_ok=True)
+            os.mknod(self.inside("dev/null"), stat.S_IFCHR | 0o666,
+                     os.makedev(1, 3))
+        elif kind == "proc":
+            self.mount_proc()
         elif kind == "threshold":
             self.scratch.cfg.updateThreshold = args[0]
+        elif kind == "stat":
+            return {"step": step, "stat": {p: self.stat(p) for p in args}}
+        elif kind == "run":
+            return dict(self.run_handler(*args), step=step)
+        elif kind == "tags":
+            return dict(self.tags(*args), step=step)
+        elif kind == "unmet":
+            return dict(self.scratch.unmet(*args), step=step)
         else:
             raise ValueError("unknown step %r" % kind)
         return None
 
 
+def cook_tagged(scratch, config):
+    """Cook config["tagged"] with the tag descriptions of config["tags_from"]
+    where TagSpec looks for them on the cooking system."""
+    if not config["tagged"]:
+        return
+    seed = Root(scratch, "tag-seed", config["binaries"])
+    seed.update(*config["tags_from"])
+    source = seed.inside("etc/conary/tags")
+    target = "/etc/conary/tags"
+    # only in a throwaway container that has no tag descriptions of its own
+    assert not os.path.exists("/etc/conary"), "/etc/conary exists"
+    try:
+        shutil.copytree(source, target)
+        for name, version, body in config["tagged"]:
+            scratch.cook(name, version, "PackageRecipe", body)
+    finally:
+        shutil.rmtree("/etc/conary", ignore_errors=True)
+
+
 def main(workdir):
     src = os.environ.get("CONARY_SRC", "/src")
     sys.path.insert(0, src)
+    config = read_json(os.path.join(workdir, "scenarios.json"))
     if not os.environ.get("CONARY_POLICY_PATH"):
         result = {"skip": "CONARY_POLICY_PATH is not set (run in devenv)"}
     elif not can_chroot(workdir):
         result = {"skip": "cannot chroot(); run with DEVENV_ROOT=1"}
+    elif config["tagged"] and os.getuid():
+        result = {"skip": "cooking with tag descriptions needs DEVENV_ROOT=1"}
     else:
         import conary
         # a mutated copy named by CONARY_SRC must be the one under test
         assert conary.__file__.startswith(os.path.realpath(src) + os.sep), \
             conary.__file__
-        scenarios = read_json(os.path.join(workdir, "scenarios.json"))
         scratch = Scratch(workdir, src)
-        scratch.cook_all()
-        result = {"root": os.getuid() == 0, "scenarios": {}}
-        for name, steps in scenarios.items():
-            root = Root(scratch, name)
+        for recipe in config["recipes"]:
+            scratch.cook_recipe(recipe["dir"], recipe.get("version"),
+                                recipe.get("append", {}))
+        scratch.cook_all(config["packages"], config["groups"])
+        cook_tagged(scratch, config)
+        result = {"root": os.getuid() == 0, "scenarios": {}, "skipped": {}}
+        for name, steps in config["scenarios"].items():
+            root = Root(scratch, name, config["binaries"])
             done = []
-            for step in steps:
-                # the last line of output names the step that raised
-                print("STEP", name, step, flush=True, file=sys.stderr)
-                done.append(root.step(step))
-            result["scenarios"][name] = [d for d in done if d is not None]
+            try:
+                for step in steps:
+                    # the last line of output names the step that raised
+                    print("STEP", name, step, flush=True, file=sys.stderr)
+                    done.append(root.step(step))
+            except Skip as e:
+                result["skipped"][name] = str(e)
+            else:
+                result["scenarios"][name] = [d for d in done if d is not None]
+            finally:
+                # before anything can remove the tree
+                root.unmount()
     with open(os.path.join(workdir, "results.json"), "w") as f:
         json.dump(result, f)
 

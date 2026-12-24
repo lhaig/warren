@@ -1,0 +1,28 @@
+#!/usr/bin/bash
+# Tag handler for /usr/lib/sysusers.d/*.conf: creates the users and groups of
+# the files Conary names.  See the tag description "sysusers".
+set -euo pipefail
+
+[ "${1-} ${2-}" = "files update" ] || exit 0
+. /usr/lib/warren/warren-tags.sh
+
+read_names /usr/lib/sysusers.d .conf
+keep_effective sysusers.d
+# without a name systemd-sysusers processes every file on the system
+[ ${#names[@]} -gt 0 ] || exit "$status"
+
+# one call, so that a file may use a group another one declares
+if output=$(systemd-sysusers -- "${names[@]}" 2>&1); then
+    [ -z "$output" ] || printf '%s\n' "$output"
+    exit "$status"
+fi
+# one bad file makes that call create nothing: apply the files one by one, so
+# that the good ones still count.  systemd-sysusers names file and line.
+reported=
+if [ ${#names[@]} -gt 1 ]; then
+    for name in "${names[@]}"; do
+        systemd-sysusers -- "$name" || reported=yes
+    done
+fi
+[ -n "$reported" ] || printf '%s\n' "$output" >&2
+exit 1

@@ -2559,3 +2559,141 @@ time beside the unit handler.
   restarts nothing.
 - `r.Create` expands macros in `contents`, which turns `%%` in a shell script
   into `%`. A handler written that way needs `macros=False`.
+
+## The tag handlers (recipes/warren-tag-handlers)
+
+The package gives a source-built service its users and directories. A recipe
+gets it by build-requiring `warren-tag-handlers`: the cook then tags the files
+below, and installing the package calls the handlers.
+
+| Files | Tag | Handler in /usr/libexec/conary/tags/ |
+|---|---|---|
+| `/usr/lib/sysusers.d/*.conf` | `sysusers` | `10-sysusers` |
+| `/usr/lib/tmpfiles.d/*.conf` | `tmpfiles` | `20-tmpfiles` |
+| (not written yet) | | `30-units` |
+
+Only files directly in those directories are tagged. Conary runs the handlers
+of one step in the order of their paths, which is why the names carry numbers:
+users exist before their directories are made. The handlers read the file names
+on standard input. They share `/usr/lib/warren/warren-tags.sh`, which is not in
+the handler directory (every file there is taken to be a handler) and not below
+`/usr/libexec` (the `NonBinariesInBindirs` policy refuses a sourced file there).
+
+Install the handler package before, or together with, the first service. Later
+is also fine: Conary then calls them with every tagged file in the database.
+
+### Only "files update"
+
+Neither tag description declares `implements handler update`, and none of the
+Warren service tags may. Conary makes every `handler update` call of a job
+before any `files update` call, whatever the handlers are called. With it, a job
+that updates the tmpfiles handler and installs a new service ran `20-tmpfiles`
+before `10-sysusers`. Without it Conary falls back to `files update` with every
+tagged file in the database, in the same step as the other handlers. The test of
+that job fails if the line is added.
+
+This applies to the units handler too, and changes what the section above chose
+for it: there is no `handler update` call to treat differently from `files
+update`. By reading `conary/local/update.py`, a handler that serves two tags
+would then get both in one `files update` call; the units handler has to confirm
+that with a test and revise the pending-restart rule.
+
+A consequence: `files update` can name a file the administrator has deleted. The
+handlers skip it with a message, because one missing name makes both systemd
+tools stop before doing anything.
+
+### Administrator's files and masks
+
+The handlers pass bare file names (`systemd-sysusers -- chrony.conf`), so systemd
+searches `/etc`, `/run`, `/usr/local/lib` and `/usr/lib` and an administrator's
+file of the same name wins. An absolute path would read exactly the package's
+file. A mask (a link to `/dev/null`) is checked by the handler itself: in a root
+without `/dev` the link dangles, and both tools then read the package's file. A
+dangling link of any other kind is skipped as well.
+
+A handler left with no name calls nothing: without names both tools process
+every file on the system.
+
+A malformed `sysusers.d` file makes one call with all names create nothing, so
+after a failure `10-sysusers` applies the files one by one. The good ones count,
+the handler exits non-zero and systemd names the bad file and line.
+`systemd-tmpfiles` goes on by itself. Lines marked `!` are not applied: there is
+no `--boot`.
+
+### A root without /proc
+
+`systemd-tmpfiles` refuses to run in a chroot without `/proc`, also with
+`--root`:
+
+    # chroot $r /usr/bin/systemd-tmpfiles --create -- a.conf
+    /proc/ is not mounted, but required for successful operation of systemd-tmpfiles. Please mount /proc/. Alternatively, consider using the --root= or --image= switches.
+
+`20-tmpfiles` does not call it there. It prints
+
+    20-tmpfiles: /proc is not mounted: the directories of warrentest.conf will be created at boot by systemd-tmpfiles-setup.service
+
+and succeeds (a rejected path still fails it). It mounts nothing. **The current
+`install-root.sh` installs into such a root**, so in an image made with it the
+users exist at install time and the directories appear at the first boot.
+`systemd-sysusers` needs neither `/proc` nor `/dev`. No boot has been tried with
+this.
+
+### Files not owned by root
+
+Conary writes a package's files before any handler runs, so a file owned by a
+user of that package would go to root. `build-source.sh` refuses such a build:
+no component may require `userinfo:` or `groupinfo:`, which Conary records for
+every packaged file or directory not owned by root, also when the same build
+provides the user. This refuses `info-*` packages (`r.User`) too. Package the
+file as root:root and let `tmpfiles.d` set the owner: a `d` line for a directory,
+a `z` line for a packaged file. The check reads `showcs --deps --all-troves`
+(plain `--deps` leaves out `:debuginfo`) of the dry run, before the source is
+committed, and of the job, before `rmake commit`.
+
+### Removal
+
+The handlers declare no removal action. Removing a package keeps its users,
+groups and directories, as with RPM.
+
+### Requirements
+
+The package requires `file: /usr/bin/systemd-sysusers`,
+`file: /usr/bin/systemd-tmpfiles` and `file: /usr/bin/systemctl` (the last for
+the units handler). Conary's `Provides` policy exports the files of the bin
+directories as `file:`, also from capsules, so today they resolve to the
+`systemd-sysusers` and `systemd` capsules, and later to a source-built systemd
+with no change to the recipe. A trove requirement such as `systemd:rpm` would
+break then, and `r.Requires` has no `rpm:` form: `r.Requires('rpm:
+systemd-tmpfiles', ...)` would be read as a trove name nothing provides. A test
+cooks the real `bash`, `systemd` and `systemd-sysusers` capsules from `work/`
+and finds no requirement of the package unmet.
+
+### Once systemd is built from source
+
+| Handler | Moves to |
+|---|---|
+| `sysusers` | the source-built package that owns `systemd-sysusers` |
+| `tmpfiles` | the source-built `systemd` |
+| units | the source-built `systemd` |
+
+`warren-tag-handlers` goes away when the last one has moved.
+
+### Tests (tests/test_tag_handlers.py)
+
+The handlers run in scratch roots that hold bash and the dev container's own
+`systemd-sysusers` (262.1, standalone) and `systemd-tmpfiles` (262.2), not the
+capsules' binaries (262.2). The tag descriptions of an installed handler package
+are copied to the container's `/etc/conary/tags` while the test packages are
+cooked, so the tags come from the shipped descriptions. A logging script stands
+in for the units handler. Without root all but the requirements test skip, and the
+directory tests need `/proc`, which only `run-rmake` can mount. From the conary
+checkout:
+
+    devenv/run-rmake --root sh -c 'cd /distro && python3 -m pytest -q -p no:cacheprovider tests/test_tag_handlers.py'
+    ...................                                                      [100%]
+    19 passed in 2.66s
+
+Under `DEVENV_ROOT=1 devenv/run` the eight tests that need `/proc` skip. Run
+`tests/test_tag_handler_calls.py` there, not under `run-rmake`: its split group
+update fails there trying to reach the scratch repository over the network.
+The package has not been cooked by rMake or committed to any label.
