@@ -1,0 +1,4 @@
+warrentestd.service                         loaded active running Warren test service
+FragmentPath=/usr/lib/systemd/system/warrentestd.service
+DropInPaths=/usr/lib/systemd/system/service.d/10-timeout-abort.conf /etc/systemd/system/warrentestd.service.d/50-live-updates.conf
+ExecStart={ path=/usr/bin/warrentestd ; argv[]=/usr/bin/warrentestd ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }

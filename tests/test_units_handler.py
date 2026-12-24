@@ -24,7 +24,7 @@ KNOWN = "/var/lib/warren/units"
 PENDING = "/run/warren/units-pending"
 LOG = "/systemctl.log"
 BINARIES = ["/usr/bin/" + p for p in
-            ("systemctl", "mkdir", "mv", "rm")]
+            ("systemctl", "mkdir", "mv", "rm", "sleep")]
 # the verbs that reach a running systemd
 MANAGER = {"daemon-reload", "start", "stop", "restart", "try-restart",
            "list-units", "show", "is-active"}
@@ -145,10 +145,19 @@ PRESET = [
     write(PRESETS + "99-default-disable.preset", "disable *\n"),
 ]
 BASE = PRESET + [up(HANDLERS + "=1.0")]
+# no waiting in the tests: the time in which a "late" service fails passes here
+SLEEP = """#!/usr/bin/bash
+echo "sleep $*" >> /systemctl.log
+[ ! -f /stub/late ] || while read -r unit; do
+    echo state=failed >> "/stub/services/$unit"
+done < /stub/late
+"""
 STUB = [
     cmd("mkdir", "-p", "{root}/usr/local/real"),
     cmd("mv", "{root}/usr/bin/systemctl", "{root}/usr/local/real/systemctl"),
     write("/usr/bin/systemctl", fixture("units-systemctl.sh"), 0o755),
+    write("/usr/bin/sleep", SLEEP, 0o755),
+    write("/stub/real.txt", fixture("units-systemctl-real.txt")),
 ]
 RUNNING = write("/run/systemd/system/.keep", "")
 # a running system with app=1 installed, its services running or not
@@ -294,6 +303,16 @@ SCENARIOS = {
     ] + changes("app=2"),
     "fail_warn": LIVE + [service("en.service", on_restart="warn")]
     + changes("app=2"),
+    "fail_late": LIVE + [service("en.service", on_restart="late")]
+    + changes("app=2"),
+    "oneshot": LIVE + [
+        service("en.service", type="oneshot", state="activating",
+                on_restart="ran"),
+        service("t@x.service", fragment=UNITS + "t@.service",
+                on_restart="ran")] + changes("app=2"),
+    "fail_oneshot": LIVE + [
+        service("en.service", type="oneshot", state="activating",
+                on_restart="die")] + changes("app=2"),
     "fail_stop": LIVE + [fails("stop"), up("-app"), read(LOG), LINKS],
     "fail_preset": BASE + STUB + [fails("preset")] + changes("app=1"),
     "fail_reload": LIVE + [fails("daemon-reload")] + changes("app=2"),
@@ -590,6 +609,35 @@ def test_a_restart_that_reports_an_error_fails_the_handler(results):
     assert failures(updated) == [TAGS + "30-units failed"]
     assert "the restart of en.service t@x.service failed" in output(updated)
     assert "is not active" not in output(updated)
+
+
+def test_a_program_that_fails_as_it_starts_is_reported(results):
+    steps = Steps(results, "fail_late")
+    updated = steps.jobs[-1]
+    assert failures(updated) == [TAGS + "30-units failed"]
+    assert "en.service is not active after the restart (failed)" in output(
+        updated)
+    # one wait for the job, not one for each service
+    assert len(verbs(log(steps.stats[0]), "sleep")) == 1
+
+
+def test_a_job_without_a_restart_does_not_wait(results):
+    assert verbs(log(Steps(results, "handler_only").stats[-1]), "sleep") == []
+
+
+def test_a_oneshot_that_has_run_is_no_failure(results):
+    updated = Steps(results, "oneshot").jobs[-1]
+    assert "en.service is not active" not in output(updated)
+    # another service that is inactive after its restart is one
+    assert "t@x.service is not active after the restart (inactive)" in output(
+        updated)
+
+
+def test_a_oneshot_that_failed_is_reported(results):
+    updated = Steps(results, "fail_oneshot").jobs[-1]
+    assert failures(updated) == [TAGS + "30-units failed"]
+    assert "en.service is not active after the restart (failed)" in output(
+        updated)
 
 
 def test_units_that_cannot_be_stopped_are_still_disabled(results):

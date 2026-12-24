@@ -234,8 +234,9 @@ opted_out() {
 
 # restart the running services whose unit file or program the job changed
 restart_services() {
-    local owner= line list unit rest properties fragment affected answer
+    local owner= line list unit rest properties fragment affected answer type
     local -a pending=() dropins restart=()
+    local -A oneshot=()
     [ -f "$pending_list" ] || return 0
     {
         IFS= read -r owner || true
@@ -260,18 +261,19 @@ restart_services() {
         [[ $unit == *.service && $unit != -* && $unit =~ $unit_name_re ]] ||
             continue
         properties=$(systemctl show -p FragmentPath -p DropInPaths \
-            -p ExecStart -- "$unit") || {
+            -p ExecStart -p Type -- "$unit") || {
             say "cannot examine $unit: not restarted" >&2
             status=1
             continue
         }
-        fragment= affected= dropins=()
+        fragment= affected= type= dropins=()
         while IFS= read -r line; do
             case $line in
             FragmentPath=*)
                 fragment=${line#*=}
                 ! leads_to "$fragment" "${pending[@]}" || affected=yes
                 ;;
+            Type=*) type=${line#*=} ;;
             DropInPaths=*) read -ra dropins <<< "${line#*=}" ;;
             ExecStart=*path=*)
                 line=${line#*path=}
@@ -284,6 +286,7 @@ restart_services() {
             say "not restarting $unit: X-RestartIfChanged=no"
         else
             restart+=("$unit")
+            [ "$type" != oneshot ] || oneshot[$unit]=1
         fi
     done <<< "$list"
     [ ${#restart[@]} -gt 0 ] || return 0
@@ -294,12 +297,15 @@ restart_services() {
         say "the restart of ${restart[*]} failed" >&2
         status=1
     }
-    # try-restart can succeed although the program dies at once
+    # try-restart does not wait for the program of a Type=simple service, which
+    # counts as active for some milliseconds even if it fails at once
+    sleep 1
     for unit in "${restart[@]}"; do
-        answer=$(systemctl is-active -- "$unit") || {
-            say "$unit is not active after the restart ($answer)" >&2
-            status=1
-        }
+        answer=$(systemctl is-active -- "$unit") && continue
+        # a oneshot has run again and is done
+        [ "$answer" != inactive ] || [ -z "${oneshot[$unit]-}" ] || continue
+        say "$unit is not active after the restart ($answer)" >&2
+        status=1
     done
 }
 

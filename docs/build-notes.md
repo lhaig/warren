@@ -51,6 +51,7 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
 - `commit-conary.sh WORKDIR`, `check-conary.sh`, `conary_state.py`, `resolve_deps.py`, `recipes/conary/conary.recipe`: conary as a source-built trove (below).
 - `commit-group.sh WORKDIR`, `group_state.py`: the generated `group-bootstrap` group (below).
 - `boot-vm.sh qemu|lima IMAGE`, `boot_check.py`: boot the image and check the selftest line, on the macOS host (below).
+- `live-updates.sh [IMAGE]`, `lib/live-updates-guest.sh`, `lib/lima-vm.sh`: the tag handlers on a running systemd, in a throwaway Lima VM (below).
 - `repo-vm.sh up|status|deploy|down|destroy`, `lib/repo-vm-guest.sh`: the hosted Conary repository in a Lima VM, on the macOS host (below).
 - `build-source.sh WORKDIR`, `commit-source.sh`, `lib/rmake.sh`, `source_state.py`, `source-built.txt`: the `source` stage, zlib-ng-compat built from source by rMake (below).
 - `commit-devel.sh WORKDIR`, `devel/manifest-devel.tsv`: the toolchain and cmake capsules on `localhost@bootstrap:fc45-devel` (below).
@@ -789,6 +790,62 @@ image, the exact-name stop and delete on every path), and the new
 `image_plan.py` pieces in `tests/test_image_plan.py`. Run with `shellcheck -x
 boot-vm.sh make-image.sh` on the host.
 
+
+## Live updates on a booted system (live-updates.sh)
+
+On the macOS host, with the hosted repository up and versions 1 to 6 of the test
+service on `localhost@warren:1-test`:
+
+    ./live-updates.sh                  # work/image.raw
+    ./live-updates.sh OTHER-IMAGE
+
+In the container the script writes an absolute changeset of the handler package
+and of each version to `work/live-updates/`, by the full version on the label
+(`versions.log`; a file is made again only when that changes). It then boots a
+Lima instance from a clone of the image (`lib/lima-vm.sh`, shared with
+`boot-vm.sh`), copies the changesets and `lib/live-updates-guest.sh` into it,
+runs the checks, reboots the guest and runs the rest. The guest has no
+repository and gets no secret, and Conary merges the edited configuration file
+from absolute changesets. The instance and its disk are removed on every exit
+path. Reloads, stops and starts are counted in the journal of PID 1:
+
+    Reload requested from client PID 1831 ('systemctl') (unit session-4.scope)...
+    Reloading...
+    Reloading finished in 72 ms.
+    Stopping warrentestd.service - Warren test service...
+    warrentestd.service: Deactivated successfully.
+    Stopped warrentestd.service - Warren test service.
+    Started warrentestd.service - Warren test service.
+
+The guest's output is in `run.log` and `after-reboot.log`, its captures and the
+Conary and journal logs of every job in `guest-logs.log`. A run takes about two
+minutes. It fails today on `failed-start` (see "Units: a running system"); the
+second of two full runs:
+
+    CHECK OK preflight: conary, systemd-sysusers, preset, dependencies without --no-deps
+    CHECK OK install: handlers and version 1 in one job; user created
+    CHECK OK start: started by hand, the program wrote its status
+    CHECK OK update-unit-and-config: MainPID 1485 -> 1616, 1 reload, 1 stop, 1 start
+    CHECK OK config-merge:  revision=2   greeting=edited-locally
+    CHECK OK update-program: MainPID 1616 -> 1771, 1 reload, 1 stop, 1 start
+    CHECK FAIL failed-start: reported in only 0 of 10 rounds (reported in 0 of 10 rounds)
+    CHECK OK opted-out: MainPID 4518 kept, 1 reload, unit revision 6 loaded
+    CHECK OK formats: captured list-units, show, template stop and oneshot
+    CHECK OK after-reboot: MainPID 509, program 6
+    CHECK OK remove-running: stopped with its files on disk; user and state stay; edited /etc/warrentestd.conf gone
+    CHECK OK reinstall: handlers installed before, version 1 alone: enabled, not started; user existed already
+    CHECK OK stays-stopped: unit changed while stopped: still inactive, 1 reload
+    CHECK OK remove-handlers: MainPID 1346 kept, still enabled
+
+`remove-running` watched the stop with an `ExecStop=` in a drop-in of the guest:
+
+    Stopping warrentestd.service - Warren test service...
+    live-updates-marker: files present
+    warrentestd.service: Deactivated successfully.
+    Stopped warrentestd.service - Warren test service.
+
+Removing the package also removed the locally edited `/etc/warrentestd.conf`
+without a message, as Conary does.
 
 ## The one-command proof (run-proof.sh)
 
@@ -2517,8 +2574,8 @@ The `run by` lines show that a handler can find the units offline: it compares
 the program of each `ExecStart=` with the changed file using `[ a -ef b ]`,
 which follows symlinks (the test units name `/sbin/d`, the package ships
 `/usr/sbin/d`). It reads only `/usr/lib/systemd/system`, not drop-ins or units
-in `/etc`. Asking a running systemd (`systemctl show`) covers those, but nothing
-here proves it; that needs a booted VM.
+in `/etc`. Asking a running systemd (`systemctl show`) covers those; on a booted
+VM it lists the drop-ins too (see "Units: a running system").
 
 "One restart per job" comes from two things. Warren's tags declare no `handler
 update`, so a job makes one `files update` call for both tags
@@ -2800,20 +2857,78 @@ restarted by the next one.** `/run` is empty after a boot anyway. In a job that
 updates the handler package, the old handler writes the list and the new one
 reads it, so the format of this list and of the known list must stay compatible.
 
-Not proved yet, to check on a booted VM. The tests play systemd with
-`tests/fixtures/units-systemctl.sh`, which assumes these formats:
+**Seen on a booted system** (`live-updates.sh`, below; systemd 262). The stand-in
+of the tests, `tests/fixtures/units-systemctl.sh`, prints from the lines systemd
+printed there (`units-systemctl-real.txt`):
 
-    list-units --type=service --state=... --plain --no-legend --full
-        en.service loaded active running A test service
-    show -p FragmentPath -p DropInPaths -p ExecStart
-        FragmentPath=/usr/lib/systemd/system/en.service
-        DropInPaths=/etc/systemd/system/en.service.d/a.conf /etc/...
-        ExecStart={ path=/sbin/d ; argv[]=/sbin/d --flag ; ... }
+    $ systemctl list-units --type=service --state=active\,reloading\,activating --plain --no-legend --full --no-pager
+    ...
+    warrentestd.service                         loaded active running Warren test service
+    $ systemctl show -p FragmentPath -p DropInPaths -p ExecStart -- warrentestd.service
+    FragmentPath=/usr/lib/systemd/system/warrentestd.service
+    DropInPaths=/usr/lib/systemd/system/service.d/10-timeout-abort.conf /etc/systemd/system/warrentestd.service.d/50-live-updates.conf
+    ExecStart={ path=/usr/bin/warrentestd ; argv[]=/usr/bin/warrentestd ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
 
-Also unproved: a `stop` pattern that matches no instance; whether `is-active`
-right after the restart catches a service that dies a moment later or waits in
-auto-restart; a oneshot that was running and has finished is reported as not
-active. A slow start blocks the update until systemd's timeout.
+The columns are padded, and every service has Fedora's `10-timeout-abort.conf`
+in `DropInPaths`. A stop pattern that matches no instance succeeds, and
+`is-system-running` already answers `running` when `limactl start` returns:
+
+    $ systemctl stop -- t@\*.service
+    (exit 0)
+    $ systemctl is-system-running
+    running
+    (exit 0)
+
+**Defect: a service that fails at start is not reported.** Version 4 of the test
+service exits at once. The update finished with version 4 installed and the unit
+failed, and in 10 of 10 rounds Conary printed only this:
+
+    Applying update job:
+        Update  warren-test-service(:config :lib :runtime) (3-1-1 -> 4-1-1)
+    [unit-program] 30-units: restarting warrentestd.service
+
+`try-restart` of a `Type=simple` unit returns before the program has run, so the
+`is-active` after it still answers `active`. The journal of one round:
+
+    Started warrentestd.service - Warren test service.
+    warrentestd.service: Main process exited, code=exited, status=1/FAILURE
+    warrentestd.service: Failed with result 'exit-code'.
+
+A separate experiment in a throwaway VM measured the gap (100 starts each, the
+loaded run with 8 `sha256sum /dev/zero` on 2 CPUs), then added a `sleep` before
+the `is-active` loop of a copy of the handler in the guest (10 updates each):
+
+    idle: of 100 starts, is-active said active right after in 100; not active after min 4ms max 10ms
+    loaded: of 100 starts, is-active said active right after in 25; not active after min 13ms max 38ms
+    handler with sleep 0.1, idle: reported in 10 of 10
+    handler with sleep 0.1, loaded: reported in 10 of 10
+    handler with sleep 0.5, idle: reported in 10 of 10
+    handler with sleep 0.5, loaded: reported in 10 of 10
+    handler with sleep 1, idle: reported in 10 of 10
+    handler with sleep 1, loaded: reported in 10 of 10
+
+    [unit-program] 30-units: restarting warrentestd.service
+    [unit-program] 30-units: warrentestd.service is not active after the restart (failed)
+
+The handler is unchanged. A settle wait (`sleep 1`, once per job) would catch a
+program that fails as it starts, not one that fails later.
+
+**A running oneshot would be reported although nothing is wrong.** The handler
+restarts `activating` services too. For a oneshot without `RemainAfterExit=`,
+`try-restart` waits until it has run, and `is-active` then fails (seen with
+`systemctl` alone, not through the handler):
+
+    $ systemctl list-units --type=service --state=activating --plain --no-legend --full --no-pager
+    live-busy.service loaded activating start start live-busy.service
+    $ systemctl try-restart -- live-busy.service
+    (exit 0)
+    $ systemctl is-active -- live-busy.service
+    inactive
+    (exit 3)
+
+A oneshot that had already finished is not listed, and so not restarted. Still
+not tried: a service waiting in auto-restart, and a slow start, which blocks the
+update until systemd's timeout.
 
 ### Removal
 
@@ -2939,11 +3054,9 @@ versions comes from a table in the recipe, so an update test edits the
 | 5 | good program; the unit opts out of restarts (`X-RestartIfChanged=no`) |
 | 6 | program and unit, still opted out |
 
-Updates to 2, 3 and 4 restart a running service; 5 and 6 do not. **For the test
-on a booted VM:** with `Type=simple`, `try-restart` and the `is-active` after it
-may both succeed before the program of version 4 exits, so whether the handler
-reports it is not proved. After 4 the service is failed, and 5 is opted out:
-start it by hand.
+Updates to 2, 3 and 4 restart a running service; 5 and 6 do not. On a booted VM
+the handler does not see that version 4 fails (see "Units: a running system").
+After 4 the service is failed, and 5 is opted out: start it by hand.
 
 `tests/test_warren_test_service.py` covers this in scratch roots. The state
 directory needs `/proc`:
@@ -2951,8 +3064,9 @@ directory needs `/proc`:
     devenv/run-rmake --root sh -c 'cd /distro && python3 -m pytest -q -p no:cacheprovider tests/test_warren_test_service.py'
 
 The package is listed in `services.txt` as `test`, so it goes to
-`localhost@warren:1-test` only. No version of it has been committed to any
-label.
+`localhost@warren:1-test` only. Its versions 1 to 6 are committed there, in that
+order, and the recipe stays at the last one: a version cannot go back (see
+"Service packages").
 
 ## Service packages (build-source.sh with STAGE=test or STAGE=release)
 

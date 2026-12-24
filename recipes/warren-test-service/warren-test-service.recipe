@@ -9,7 +9,7 @@
 
 class WarrenTestService(PackageRecipe):
     name = 'warren-test-service'
-    version = '1'
+    version = '6'
 
     # version: revision of the unit, of the shipped configuration and of the
     # program; whether the program fails at start; whether the unit opts out of

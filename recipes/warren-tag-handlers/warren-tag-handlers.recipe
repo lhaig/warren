@@ -56,6 +56,6 @@ class WarrenTagHandlers(PackageRecipe):
                    '%(taghandlerdir)s/10-sysusers')
         r.Requires('file: %(bindir)s/systemd-tmpfiles',
                    '%(taghandlerdir)s/20-tmpfiles')
-        for program in ('systemctl', 'mkdir', 'mv', 'rm'):
+        for program in ('systemctl', 'mkdir', 'mv', 'rm', 'sleep'):
             r.Requires('file: %(bindir)s/' + program,
                        '%(taghandlerdir)s/30-units')

@@ -192,6 +192,8 @@ def test_a_change_to_an_extra_file_only_is_a_new_source(tmp_path):
 
 def test_the_test_service_commits_a_second_version(tmp_path):
     pkg = Committed(tmp_path, "warren-test-service")
+    # the recipe in the tree stays at the last version committed for real
+    pkg.set_version("1")
     pkg.commit_and_check("1-1")
     pkg.set_version("2")
     pkg.commit_and_check("2-1")

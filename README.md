@@ -82,6 +82,9 @@ To use the repository server in a VM instead:
 The toolchain stages (`STAGE=1`, `2`) and the service stages (`STAGE=test`,
 `release`) are stages of `build-source.sh`, not of `run-proof.sh`.
 
+`./live-updates.sh` (hosted repository) boots a clone of the image and tries
+updates of a test service on its running systemd.
+
 `./run-proof.sh --from STAGE` and `--only STAGE` run part of it. The details of
 every stage are in [docs/build-notes.md](docs/build-notes.md).
 

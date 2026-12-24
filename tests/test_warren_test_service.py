@@ -273,7 +273,8 @@ def checked(tmp_path_factory):
     for name, recipes, versions in [
             ("packaged", [{"dir": SERVICE, "version": v} for v in VERSIONS],
              VERSIONS),
-            ("owned", [{"dir": SERVICE, "append": {NAME + ".recipe": owned}}],
+            ("owned", [{"dir": SERVICE, "version": "1",
+                        "append": {NAME + ".recipe": owned}}],
              ["1"])]:
         result = scratch_conary.run(
             tmp_path_factory.mktemp(name),
@@ -301,7 +302,8 @@ def test_a_version_without_a_row_is_refused():
 
 def test_the_version_line_alone_chooses_the_row():
     cls = class_of(recipe_text())
-    assert attr(cls, "version") == "1"
+    # the last one: the label holds them all, and a version cannot go back
+    assert attr(cls, "version") == VERSIONS[-1]
     assert sorted(attr(cls, "revisions")) == VERSIONS
 
 

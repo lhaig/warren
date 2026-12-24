@@ -43,6 +43,9 @@ LIMACTL=${LIMACTL:-limactl}
 usage() { echo "usage: $0 qemu|lima IMAGE" >&2; exit 2; }
 die() { echo "boot-vm: $*" >&2; exit 1; }
 say() { echo "boot-vm: $*"; }
+# clone, and the Lima instance with its cleanup
+# shellcheck source=lib/lima-vm.sh
+. "$HERE/lib/lima-vm.sh"
 
 [ $# -eq 2 ] || usage
 runner=$1
@@ -61,9 +64,6 @@ else
     expected=$("$PY" "$CHECK" expected "$WORK/manifest.tsv")
 fi
 say "expecting $expected troves (manifest lines + conary + group-bootstrap)"
-
-# APFS clone: instant and no extra space; a plain copy elsewhere
-clone() { cp -c "$1" "$2" 2> /dev/null || cp "$1" "$2"; }
 
 # stop a process: TERM, then KILL after KILL_GRACE seconds
 stop_pid() {
@@ -163,47 +163,15 @@ run_qemu() {
 # --- lima -------------------------------------------------------------------
 run_lima() {
     command -v "$LIMACTL" > /dev/null || die "$LIMACTL not found"
-    local home=${LIMA_HOME:-$HOME/.lima} log=$WORK/boot-lima.log
-    name='' yaml='' disk='' started=0   # globals: the EXIT trap runs after return
-    # fixed before the trap exists: the trap only ever touches this one name
-    name=conary-proof-$$-$(date +%s)
-    case $name in *[!a-z0-9-]*) die "bad instance name $name" ;; esac
-    yaml=$WORK/lima-$name.yaml
-    disk=$WORK/lima-$name.raw
-    cleanup() {
-        local rc=$?
-        if [ "$started" -eq 1 ]; then
-            "$LIMACTL" stop -f "$name" > /dev/null 2>&1 || true
-            "$LIMACTL" delete -f "$name" > /dev/null 2>&1 || true
-            say "instance $name stopped and deleted; limactl list after:"
-            "$LIMACTL" list 2>&1 | tee "$WORK/boot-lima-list-after.txt" || true
-        fi
-        rm -f "$yaml" "$disk"
-        exit "$rc"
-    }
-    trap cleanup EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-
-    say "limactl list before:"
-    "$LIMACTL" list 2>&1 | tee "$WORK/boot-lima-list-before.txt" || true
-    clone "$IMAGE" "$disk"
-    "$PY" "$CHECK" lima-yaml "$disk" "${LIMA_MODE:-full}" > "$yaml"
-    : > "$log"
-    say "starting instance $name from $yaml"
-    local start=$SECONDS
-    started=1
-    "$LIMACTL" start --name="$name" --tty=false --timeout=10m "$yaml" || {
-        copy_serial "$home/$name" "$log"
-        say "limactl start failed"
-        return 1
-    }
-    say "limactl start returned after $((SECONDS - start))s"
+    local log=$WORK/boot-lima.log
+    lima_setup boot-lima-list
+    lima_start "$IMAGE" "$log" || return 1
+    local start=$lima_started_at
 
     # the selftest runs after cloud-final: wait for its line in the serial log
     local rc msg
     while :; do
-        copy_serial "$home/$name" "$log"
+        copy_serial "$lima_dir" "$log"
         rc=0
         msg=$("$PY" "$CHECK" check "$log" "$expected") || rc=$?
         case $rc in
@@ -239,16 +207,6 @@ run_lima() {
     # still up: the selftest did not power the guest off
     "$LIMACTL" shell "$name" true || { say "guest not reachable after the selftest"; return 1; }
     return 0
-}
-
-# Lima names the serial log serialv.log (vz) or serial.log (qemu)
-copy_serial() {
-    local dir=$1 out=$2 f
-    : > "$out.tmp"
-    for f in "$dir"/serial*.log; do
-        [ -f "$f" ] && cat "$f" >> "$out.tmp"
-    done
-    mv "$out.tmp" "$out"
 }
 
 case $runner in
