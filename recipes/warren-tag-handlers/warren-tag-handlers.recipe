@@ -27,6 +27,9 @@ class WarrenTagHandlers(PackageRecipe):
     # shell scripts and text: nothing is compiled
     clearBuildReqs()
     buildRequires = [
+        # ldconfig: setting up the build root runs it for the libraries of :1,
+        # and glibc:lib does not bring it in
+        'glibc:runtime',
         'conary',
         'conary-policy',
         'python3',

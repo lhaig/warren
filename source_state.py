@@ -19,6 +19,12 @@ component, a source build has not.  Input is the output of
   source_state.py mode REPO_MODE                   -> run | skip
   source_state.py stage-config STAGE               -> LIST TAB build label TAB install label path
   source_state.py stage-list STAGE FILE            -> NAME TAB label, one per package
+  source_state.py refuse-test-label SERVICES NAME LABEL
+                                                   -> exit 1 when NAME is marked
+                                                      test in services.txt and
+                                                      LABEL is not 1-test
+  source_state.py dir-decision RECIPEDIR CHECKOUT  -> unchanged | commit, comparing
+                                                      every file
   source_state.py refuse-capsules NAME TROVES [CAPSULE-LS] -> exit 1 on an :rpm component
                                                       or a capsule file
   source_state.py refuse-capsule-recipe RECIPE     -> exit 1 on a capsule recipe class
@@ -82,53 +88,114 @@ TOOLS_LABEL = "localhost@warren:tools"
 FC45 = "localhost@bootstrap:fc45"
 FC45_DEVEL = "localhost@bootstrap:fc45-devel"
 STAGE1 = "localhost@warren:1-stage1"
+ONE = "localhost@warren:1"
+ONE_DEVEL = "localhost@warren:1-devel"
+ONE_TEST = "localhost@warren:1-test"
+SERVICE_STAGES = ("test", "release")
 # stage -> (list file, build label, label of a package declared devel, install
 # label path).  Stage 2 has fc45-devel last (make, patch and tar are only
 # there); what keeps its toolchain capsules out of a stage-2 root is the check
 # of the root (check_toolchain_troves).  Its own labels, :1 and :1-devel, are
 # not searched: a stage-2 package is built from the stage-1 troves only, so no
 # root holds two builds of a library (docs/build-notes.md).
+# The stages of services.txt use the stage-2 toolchain, and release does not
+# search 1-test: a released package is not built with test packages.
 STAGES = {
     "1": ("toolchain-stage1.txt", STAGE1, None,
           [TOOLS_LABEL, STAGE1, FC45, FC45_DEVEL]),
-    "2": ("toolchain-stage2.txt", "localhost@warren:1",
-          "localhost@warren:1-devel",
+    "2": ("toolchain-stage2.txt", ONE, ONE_DEVEL,
           [TOOLS_LABEL, STAGE1, FC45, FC45_DEVEL]),
+    "test": ("services.txt", ONE_TEST, None,
+             [TOOLS_LABEL, ONE_TEST, ONE, ONE_DEVEL, FC45, FC45_DEVEL]),
+    "release": ("services.txt", ONE, None,
+                [TOOLS_LABEL, ONE, ONE_DEVEL, FC45, FC45_DEVEL]),
 }
 
 
 def stage_config(stage):
     """(list file, build label, install label path) of a stage."""
     if stage not in STAGES:
-        raise ValueError("STAGE must be 1 or 2, not %r" % (stage,))
+        raise ValueError("STAGE must be 1, 2, test or release, not %r"
+                         % (stage,))
     lst, label, _, ilp = STAGES[stage]
     return lst, label, " ".join(ilp)
 
 
-def read_stage_list(text, stage):
-    """[(name, label)] of a toolchain-stageN.txt: ``NAME [runtime|devel]`` per
-    line, '#' starts a comment.  runtime (the default) is the stage's build
-    label, devel (stage 2 only) the build-only label."""
-    stage_config(stage)
-    _, label, devel, _ = STAGES[stage]
+def _list_entries(text, stage, kinds):
+    """[(name, kind)] of a stage list: ``NAME [KIND]`` per line, '#' starts a
+    comment; KIND is one of ``kinds``, the first the default."""
     out = []
     for line in _lines(text):
         parts = line.split()
         name = parts[0]
-        kind = parts[1] if len(parts) == 2 else "runtime"
+        kind = parts[1] if len(parts) == 2 else kinds[0]
         if len(parts) > 2 or not NAME_RE.match(name):
             raise ValueError("bad line in the stage %s list: %r" % (stage, line))
-        if kind == "devel" and devel:
-            out.append((name, devel))
-        elif kind == "runtime":
-            out.append((name, label))
-        else:
+        if kind not in kinds:
             raise ValueError("%s: %r is not allowed in the stage %s list"
                              % (name, kind, stage))
-        if sum(1 for n, _ in out if n == name) > 1:
+        if any(n == name for n, _ in out):
             raise ValueError("%s is listed twice in the stage %s list"
                              % (name, stage))
+        out.append((name, kind))
     return out
+
+
+def read_stage_list(text, stage):
+    """[(name, label)] of the packages a stage builds from its list.
+
+    toolchain-stageN.txt: ``NAME [runtime|devel]``; runtime (the default) is
+    the stage's build label, devel (stage 2 only) the build-only label.
+    services.txt: ``NAME [release|test]``; STAGE=test builds all of them,
+    STAGE=release leaves out the test packages.  A name warren-test-* must be
+    a test package, so that a forgotten mark is an error."""
+    stage_config(stage)
+    _, label, devel, _ = STAGES[stage]
+    if stage in SERVICE_STAGES:
+        kinds = ("release", "test")
+    else:
+        kinds = ("runtime", "devel") if devel else ("runtime",)
+    out = []
+    for name, kind in _list_entries(text, stage, kinds):
+        if stage == "release" and kind == "test":
+            continue
+        where = devel if kind == "devel" else label
+        if name.startswith("warren-test-") and where != ONE_TEST:
+            raise ValueError("%s is a test package: mark it test in "
+                             "services.txt and list it nowhere else" % name)
+        out.append((name, where))
+    return out
+
+
+def refuse_test_label(services_text, name, label):
+    """Raise ValueError when NAME is marked test in services.txt and LABEL is
+    not the test label.  It reads the list itself, apart from
+    read_stage_list's filter: a test package never reaches another label."""
+    marked = (name, "test") in _list_entries(services_text, "test",
+                                             ("release", "test"))
+    if marked and label != ONE_TEST:
+        raise ValueError("%s is a test package (services.txt): it goes to %s "
+                         "only, not %s" % (name, ONE_TEST, label))
+
+
+def directory_files(path, skip=()):
+    """{name: bytes} of the files of a directory, those commit-source.sh adds:
+    no dot file."""
+    out = {}
+    for entry in os.scandir(path):
+        if (entry.is_file() and not entry.name.startswith(".")
+                and entry.name not in skip):
+            with open(entry.path, "rb") as fh:
+                out[entry.name] = fh.read()
+    return out
+
+
+def dir_decision(recipe_dir, checkout_dir):
+    """'unchanged' when the checkout holds the files of the recipe directory,
+    no more, each with the same bytes.  CONARY is Conary's state file."""
+    same = (directory_files(recipe_dir)
+            == directory_files(checkout_dir, skip=("CONARY",)))
+    return "unchanged" if same else "commit"
 
 
 def refuse_capsules(name, troves_text, capsule_ls_text=""):
@@ -526,6 +593,13 @@ def _main(argv):
         text = _read(argv[2]) if os.path.exists(argv[2]) else ""
         for name, label in read_stage_list(text, argv[1]):
             print("%s\t%s" % (name, label))
+        return 0
+    if cmd == "refuse-test-label" and len(argv) == 4:
+        text = _read(argv[1]) if os.path.exists(argv[1]) else ""
+        refuse_test_label(text, argv[2], argv[3])
+        return 0
+    if cmd == "dir-decision" and len(argv) == 3:
+        print(dir_decision(argv[1], argv[2]))
         return 0
     if cmd == "refuse-capsules" and len(argv) in (3, 4):
         refuse_capsules(argv[1], _read(argv[2]),

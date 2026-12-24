@@ -32,6 +32,11 @@ returning {"requires", "unmet"} from the repository.
 
 What is cooked is data too: see ``run``.
 
+For a script that runs cvc and conary itself,
+"scratch_conary.py --command REPODIR cvc|conary ARGS..." is that program
+against an in-process repository "localhost" kept in REPODIR (created by the
+first call, reopened by the next ones); it reads the caller's configuration.
+
 Conary skips handlers for a root other than "/" unless the uid is 0.  Without
 root, os.getuid and os.lchown are patched while installing; chroot() itself is
 real (the dev container's python has cap_sys_chroot).  A rollback without root
@@ -192,29 +197,48 @@ def make_root(root, binaries=()):
     os.symlink("usr/sbin", root + "/sbin")
 
 
-class Scratch:
-    def __init__(self, workdir, src):
-        from conary import conarycfg, dbstore, versions
-        from conary.build import loadrecipe, use
-        from conary.repository import shimclient
-        from conary.repository.netrepos import netserver
-        from conary.server import schema
+def open_repository(workdir, name="scratch"):
+    """The in-process repository ``name`` kept in ``workdir``, created when it
+    is not there yet."""
+    from conary import dbstore
+    from conary.repository import shimclient
+    from conary.repository.netrepos import netserver
+    from conary.server import schema
 
-        self.workdir = workdir
-        server = netserver.ServerConfig()
-        server.repositoryDB = ("sqlite", workdir + "/repository.db")
-        server.contentsDir = ("legacy", [workdir + "/contents"])
-        server.tmpDir = workdir + "/tmp"
-        server.serverName = ["scratch"]
+    server = netserver.ServerConfig()
+    server.repositoryDB = ("sqlite", workdir + "/repository.db")
+    server.contentsDir = ("legacy", [workdir + "/contents"])
+    server.tmpDir = workdir + "/tmp"
+    server.serverName = [name]
+    new = not os.path.exists(server.repositoryDB[1])
+    if new:
+        os.makedirs(server.tmpDir, exist_ok=True)
         os.mkdir(workdir + "/contents")
         db = dbstore.connect(server.repositoryDB[1], "sqlite")
         schema.loadSchema(db)
         db.commit()
-        netrepos = shimclient.NetworkRepositoryServer(server, "http://scratch/")
+    netrepos = shimclient.NetworkRepositoryServer(server, "http://scratch/")
+    if new:
         netrepos.auth.addUser("t", "t")
         netrepos.auth.addRole("t")
         netrepos.auth.addRoleMember("t", "t")
         netrepos.auth.addAcl("t", None, None, write=True, remove=True)
+    return netrepos
+
+
+def shim_client(netrepos, cfg):
+    from conary.repository import shimclient
+    return shimclient.ShimNetClient(netrepos, "http", 80,
+                                    ("t", "t", [], None), cfg)
+
+
+class Scratch:
+    def __init__(self, workdir, src):
+        from conary import conarycfg, versions
+        from conary.build import loadrecipe, use
+
+        self.workdir = workdir
+        netrepos = open_repository(workdir)
 
         cfg = self.cfg = conarycfg.ConaryConfiguration(False)
         # cooking opens the database below cfg.root
@@ -240,8 +264,7 @@ class Scratch:
         loadrecipe._defaultsLoaded = True
         cfg.initializeFlavors()
         use.setBuildFlagsFromFlavor(None, cfg.buildFlavor, error=False)
-        self.repos = shimclient.ShimNetClient(netrepos, "http", 80,
-                                              ("t", "t", [], None), cfg)
+        self.repos = shim_client(netrepos, cfg)
 
     def cook(self, name, version, classname, body, attributes=""):
         path = "%s/%s.recipe" % (self.workdir, name)
@@ -648,5 +671,20 @@ def main(workdir):
         json.dump(result, f)
 
 
+def command(repodir, program, *args):
+    """``cvc`` or ``conary`` with ARGS against the repository in REPODIR."""
+    sys.path.insert(0, os.environ.get("CONARY_SRC", "/src"))
+    from conary import conaryclient
+    from conary.cmds import conarycmd, cvccmd
+
+    netrepos = open_repository(os.path.realpath(repodir), "localhost")
+    conaryclient.ConaryClient.createRepos = (
+        lambda self, db, cfg, *args, **kwargs: shim_client(netrepos, cfg))
+    run_main = {"cvc": cvccmd.main, "conary": conarycmd.main}[program]
+    return run_main([program] + list(args))
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "--command":
+        sys.exit(command(*sys.argv[2:]))
     main(sys.argv[1])

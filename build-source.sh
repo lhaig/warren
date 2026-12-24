@@ -65,6 +65,20 @@
 # python3 and coreutils need, is the one exception), else the script stops
 # before that commit.
 #
+# Service stages (STAGE=test or STAGE=release): the same flow builds the
+# packages of services.txt (NAME [release|test] per line, build order):
+#   STAGE=test     every one, to localhost@warren:1-test
+#                  ILP: tools 1-test 1 1-devel fc45 fc45-devel
+#   STAGE=release  those not marked test, to localhost@warren:1
+#                  ILP: tools 1 1-devel fc45 fc45-devel
+# A package is changed when any file of recipes/NAME differs from its :source
+# (commit-source.sh dir-state), not the recipe alone.  The build root is checked
+# as that of STAGE=2 is, but its toolchain must come from :1 or :1-devel.
+# Before anything starts, STAGE=release refuses when a package it builds is not
+# tested: recipes/NAME must be NAME:source on 1-test, with a binary built from
+# it there.  DRY_RUN_ONLY is not affected; it must name a package the stage
+# builds.  A package marked test is refused for any other label, in every stage.
+#
 # STAGE=1 is frozen: a package that has a binary on 1-stage1 and whose recipe
 # differs from the label's stops the run before anything is built.  Stage 1 was
 # built from the recipes of Warren commit 308a258 (and the :source troves of
@@ -82,7 +96,7 @@
 # With KEEP_DRY_CHANGESET=FILE the dry run's changeset is also copied to FILE,
 # for check-stage1-chroot.sh to install before anything is committed.
 #
-# Environment: STAGE, STAGE1_REBUILD, REPO_MODE, REPO_URL, DISTRO (/distro), RMAKE_SRC (/rmake),
+# Environment: STAGE (1, 2, test or release), STAGE1_REBUILD, REPO_MODE, REPO_URL, DISTRO (/distro), RMAKE_SRC (/rmake),
 # SRC (/src), POLICY (/policy), RMAKE_BUILD_TIMEOUT (seconds, default 1800),
 # RMAKE_NODE_LOG (default /var/log/rmake/rmake-node.log).
 set -euo pipefail
@@ -98,16 +112,16 @@ esac
 
 STAGE=${STAGE:-}
 case $STAGE in
-"" | 1 | 2) ;;
-*) echo "build-source: STAGE must be 1 or 2, not '$STAGE'" >&2; exit 2 ;;
+"" | 1 | 2 | test | release) ;;
+*) echo "build-source: STAGE must be 1, 2, test or release, not '$STAGE'" >&2; exit 2 ;;
 esac
 
 if [ "$(python3 "$HERE/source_state.py" mode "$REPO_MODE")" = skip ]; then
-    if [ -n "$STAGE" ]; then
-        echo "source: --repo local builds no stage $STAGE packages; the toolchain labels exist on the hosted repository only"
-    else
-        echo "source: --repo local builds no source packages; group-bootstrap keeps the zlib-ng-compat capsule"
-    fi
+    case $STAGE in
+    "") echo "source: --repo local builds no source packages; group-bootstrap keeps the zlib-ng-compat capsule" ;;
+    1 | 2) echo "source: --repo local builds no stage $STAGE packages; the toolchain labels exist on the hosted repository only" ;;
+    *) echo "source: --repo local builds no stage $STAGE packages; the Warren labels exist on the hosted repository only" ;;
+    esac
     exit 0
 fi
 
@@ -125,9 +139,14 @@ REPO_ARCH=aarch64
 LABEL=localhost@bootstrap:fc45
 DEVEL_LABEL=localhost@bootstrap:fc45-devel
 TOOLS_LABEL=localhost@warren:tools
+TEST_LABEL=localhost@warren:1-test
 BUILD_TIMEOUT=${RMAKE_BUILD_TIMEOUT:-1800}
 RMAKE_NODE_LOG=${RMAKE_NODE_LOG:-/var/log/rmake/rmake-node.log}
 ILP="$TOOLS_LABEL $LABEL $DEVEL_LABEL"
+
+# the stages of services.txt
+service_stage=
+case $STAGE in test | release) service_stage=1 ;; esac
 
 # a stage: its list, its build label and install label path, and the label of
 # each package; nothing is checked against the repository or started here
@@ -140,6 +159,10 @@ if [ -n "$STAGE" ]; then
     while IFS=$'\t' read -r n l; do
         [ -z "$n" ] || { names+=("$n"); name_label[$n]=$l; }
     done <<< "$listing"
+    if [ -n "$service_stage" ] && [ -n "${DRY_RUN_ONLY:-}" ]; then
+        [[ " ${names[*]-} " == *" $DRY_RUN_ONLY "* ]] && [[ $DRY_RUN_ONLY != *" "* ]] ||
+            die "DRY_RUN_ONLY: '$DRY_RUN_ONLY' is not a package that STAGE=$STAGE builds from $STAGE_LIST"
+    fi
     if [ "${#names[@]}" -eq 0 ]; then
         log "stage $STAGE: $STAGE_LIST lists no package; nothing to build"
         exit 0
@@ -147,6 +170,8 @@ if [ -n "$STAGE" ]; then
     for n in "${names[@]}"; do
         [ -f "$HERE/recipes/$n/$n.recipe" ] || die "stage $STAGE: $n is listed in $STAGE_LIST but has no recipe $HERE/recipes/$n/$n.recipe"
         python3 "$HERE/source_state.py" refuse-capsule-recipe "$HERE/recipes/$n/$n.recipe" || die "stage $STAGE: $n is a capsule recipe"
+        python3 "$HERE/source_state.py" refuse-test-label "$HERE/services.txt" "$n" "${name_label[$n]}" ||
+            die "stage $STAGE: $n must not go to ${name_label[$n]}"
     done
 fi
 CONFIG_LABEL=$LABEL
@@ -163,9 +188,16 @@ if [ -n "$STAGE1_REBUILD" ]; then
         die "STAGE1_REBUILD=$STAGE1_REBUILD with DRY_RUN_ONLY of another package ($DRY_RUN_ONLY)"
     names=("$STAGE1_REBUILD")
 fi
-# the builds of the stage-1 toolchain: their chroot must hold no toolchain capsule
+# the builds of the stage-1 and stage-2 toolchains: their chroot must hold no
+# toolchain capsule
 root_checked=
-[ "$STAGE" != 2 ] && [ -z "$STAGE1_REBUILD" ] || root_checked=1
+[ "$STAGE" != 2 ] && [ -z "$STAGE1_REBUILD" ] && [ -z "$service_stage" ] || root_checked=1
+root_args=(--allow libxcrypt)
+[ -z "$service_stage" ] ||
+    root_args+=(--require-label localhost@warren:1 --require-label localhost@warren:1-devel)
+# how a package is compared with its label's :source
+state_of=recipe-state
+[ -z "$service_stage" ] || state_of=dir-state
 
 [ "$(id -u)" = 0 ] || die "run as root (devenv/run-rmake --root)"
 capeff=$(awk '/^CapEff:/ {print $2}' /proc/self/status)
@@ -249,6 +281,25 @@ if [ "$STAGE" = 1 ] && [ -z "${DRY_RUN_ONLY:-}" ] && [ -z "$STAGE1_REBUILD" ]; t
     done
 fi
 
+# STAGE=release, for every package before any is built: only what was tested
+# goes to :1.  Its recipe directory is NAME:source on 1-test and a binary of
+# the tree's version was built from it there (checkout gives the source
+# committed last, decision looks at the highest version: after going back to a
+# lower version the two differ).  A label that cannot be read refuses
+if [ "$STAGE" = release ] && [ -z "${DRY_RUN_ONLY:-}" ]; then
+    for name in "${names[@]}"; do
+        LABEL=$TEST_LABEL
+        state=$(csrc dir-state "$name") || die "cannot compare recipes/$name with $name:source on $LABEL"
+        [ "$state" = unchanged ] ||
+            die "$name: recipes/$name differs from $name:source on $LABEL (or there is none); build and test it with STAGE=test first"
+        decision=$(csrc decision "$name") || die "cannot read $name from $LABEL"
+        version=$(python3 "$HERE/source_state.py" recipe-version "$HERE/recipes/$name/$name.recipe") ||
+            die "cannot read the version of recipes/$name/$name.recipe"
+        [[ $decision == "skip"$'\t'"$name=$version already built from "* ]] ||
+            die "$name: $LABEL holds no binary of the tested source, $name $version: ${decision#*$'\t'}"
+    done
+fi
+
 total_start=$SECONDS
 started=
 start_rmake() {
@@ -285,7 +336,7 @@ wait_job() {
     state=$(rmake query "$1" --info | tr -s ' ' | head -n 1)
     [[ $state =~ State:\ +Built ]] || die "job $1 is not Built ($state)"
 }
-# check_build_root JOB WHICH OUTCOME: STAGE=2 and STAGE1_REBUILD only.  Print
+# check_build_root JOB WHICH OUTCOME: when root_checked is set only.  Print
 # the troves of JOB's chroot and die, saying OUTCOME, unless they hold no
 # toolchain capsule
 check_build_root() {
@@ -294,7 +345,7 @@ check_build_root() {
     python3 "$HERE/source_state.py" installing-blocks "$SCRATCH/root.info" > "$SCRATCH/root.troves" ||
         die "cannot read the chroot troves of job $1"
     sed "s/^/source: $2 installing: /" "$SCRATCH/root.troves"
-    python3 "$HERE/source_state.py" refuse-toolchain-capsules "$SCRATCH/root.troves" --allow libxcrypt ||
+    python3 "$HERE/source_state.py" refuse-toolchain-capsules "$SCRATCH/root.troves" "${root_args[@]}" ||
         die "$name: the build root of the $2 is not free of the Fedora toolchain; $3"
 }
 # check_owners JOB CCS WHICH OUTCOME: write JOB's changeset to CCS and die,
@@ -321,7 +372,7 @@ for name in "${names[@]}"; do
     [ -f "$recipe" ] || die "no recipe $recipe"
     # DRY_RUN_ONLY=NAME: dry-run that one recipe and commit nothing
     [ -z "${DRY_RUN_ONLY:-}" ] || [ "$DRY_RUN_ONLY" = "$name" ] || continue
-    state=$(csrc recipe-state "$name") || die "cannot compare the recipe of $name with the label"
+    state=$(csrc "$state_of" "$name") || die "cannot compare the recipe of $name with the label"
     if [ "$state" = unchanged ]; then
         log "$name: recipe unchanged on $LABEL"
         decision=$(csrc decision "$name") || die "cannot read $name from $LABEL"

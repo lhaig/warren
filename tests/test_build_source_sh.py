@@ -155,7 +155,9 @@ STAGE1_ILP = ("localhost@warren:tools localhost@warren:1-stage1 "
 STAGE2_ILP = STAGE1_ILP
 # the installing blocks the stub rMake reports: an invented stage-1 job, and
 # for stage 2, whose chroot is checked, those of real jobs
-STAGE_INFO = {"1": "rmake-installing.log", "2": "rmake-installing-stage2-m4.log"}
+STAGE_INFO = {"1": "rmake-installing.log", "2": "rmake-installing-stage2-m4.log",
+              "test": "rmake-installing-service.log",
+              "release": "rmake-installing-service.log"}
 CAPSULE_INFO = "rmake-installing-stage1-glibc.log"
 BUILT_TROVES = "gmp=6.3.0-1-1\n  gmp:runtime=6.3.0-1-1\n  gmp:devel=6.3.0-1-1\n"
 RECIPE = "class Gmp(AutoPackageRecipe):\n    version = '6.3.0'\n"
@@ -197,11 +199,27 @@ rq) case "$*" in
         echo "$found" ;;
     *--troves*) cat "$STUB_POST_TROVES" ;;
     esac ;;
-recipe-state) echo "$STUB_STATE" ;;
+recipe-state | dir-state)
+    # with STUB_LABELS, what each label holds is a directory per package
+    # ($STUB_LABELS/1-test/NAME), compared as commit-source.sh compares it
+    held=$STUB_LABELS/${REPO_LABEL##*:}/$2
+    here=$(dirname "$0")
+    if [ -z "$STUB_LABELS" ]; then echo "$STUB_STATE"
+    elif [ ! -d "$held" ]; then echo commit
+    elif [ "$1" = dir-state ]; then
+        python3 "$here/source_state.py" dir-decision "$here/recipes/$2" "$held"
+    else
+        python3 "$here/source_state.py" recipe-decision "$here/recipes/$2/$2.recipe" "$held/$2.recipe"
+    fi ;;
 decision)
-    if [ -n "$STUB_DECISION" ]; then printf '%s\tx\n' "$STUB_DECISION"
-    elif grep -qx "$2" "$TEST_LOG.done" 2>/dev/null; then printf 'skip\tbuilt\n'
-    else printf 'build\tx\n'; fi ;;
+    built="$2=1.0 already built from 1.0-1 (1.0-1-1)"
+    tested=$STUB_TESTED/$2
+    if [ "$REPO_LABEL" = localhost@warren:1-test ] && [ -f "$tested" ]; then
+        [ "$(cat "$tested")" != unreadable ] || { echo "cannot connect" >&2; exit 1; }
+        cat "$tested"
+    elif [ -n "$STUB_DECISION" ]; then printf '%s\t%s\n' "$STUB_DECISION" "$built"
+    elif grep -qx "$2" "$TEST_LOG.done" 2>/dev/null; then printf 'skip\t%s\n' "$built"
+    else printf 'build\t%s=1.0: no binary built from 1.0-1\n' "$2"; fi ;;
 showcs) case "$*" in
     *--capsules*) cat "$STUB_CAPS" ;;
     *--deps*)
@@ -228,18 +246,35 @@ OWNED_DEPS = fixture("showcs-deps-owned.txt")
 def stage_run(tmp_path, stage, listing, recipes=("gmp",), troves=BUILT_TROVES,
               caps="", post_troves=BUILT_TROVES, post_caps="", state="unchanged", decision="", recipe_text=RECIPE,
               write_list=True, extra_files=None, info=None, binaries="",
-              dry_deps=CLEAN_DEPS, job_deps=CLEAN_DEPS, **env):
+              dry_deps=CLEAN_DEPS, job_deps=CLEAN_DEPS, held=None,
+              tested=None, services=None, **env):
     """build-source.sh with STAGE=stage in hosted mode, every rMake and
     repository call a stub that logs to $TEST_LOG.  STAGE="" is the unstaged
-    run: listing is then source-built.txt."""
+    run: listing is then source-built.txt.  ``held`` is what the labels hold,
+    {label suffix: {name: {file: text}}}; ``tested`` {name: decision line} of
+    localhost@warren:1-test; ``services`` a services.txt next to another
+    stage's list."""
     if os.getuid() == 0:
         pytest.skip("the stub owner of /build must not be root")
     w = script_copy(tmp_path, "build-source.sh", "", links=("source_state.py",))
     (w / "lib" / "rmake.sh").write_text(STUB_STAGE_LIB)
     (w / "commit-source.sh").write_text(STUB_STAGE_COMMIT_SOURCE)
     if write_list:
-        (w / ("toolchain-stage%s.txt" % stage if stage
+        (w / ("services.txt" if stage in ("test", "release")
+              else "toolchain-stage%s.txt" % stage if stage
               else "source-built.txt")).write_text(listing)
+    if services is not None:
+        (w / "services.txt").write_text(services)
+    for label, packages in (held or {}).items():
+        for n, files in packages.items():
+            d = tmp_path / "labels" / label / n
+            d.mkdir(parents=True)
+            (d / "CONARY").write_text("state\n")
+            for f, text in files.items():
+                (d / f).write_text(text)
+    (tmp_path / "tested").mkdir()
+    for n, line in (tested or {}).items():
+        (tmp_path / "tested" / n).write_text(line)
     for n in recipes:
         (w / "recipes" / n).mkdir(parents=True)
         (w / "recipes" / n / (n + ".recipe")).write_text(recipe_text)
@@ -266,6 +301,8 @@ def stage_run(tmp_path, stage, listing, recipes=("gmp",), troves=BUILT_TROVES,
         STUB_POST_CAPS=str(tmp_path / "pcaps"),
         STUB_BINARIES=str(tmp_path / "binaries"),
         STUB_DEPS=str(tmp_path / "deps"),
+        STUB_TESTED=str(tmp_path / "tested"),
+        STUB_LABELS="" if held is None else str(tmp_path / "labels"),
         **dict({"STUB_RQ_ERROR": "", "STUB_SHOWCS_FAILS": "",
                 "STAGE1_REBUILD": ""}, **env))
     return p, log.read_text() if log.exists() else ""
@@ -723,3 +760,226 @@ def test_unreadable_owner_query_stops_the_build(tmp_path, which, kw):
             if "STUB_SHOWCS_FAILS" in kw else
             "the %s did not pass the check for userinfo:" % where) in p.stderr
     assert "rmake commit" not in log and "commit-source commit" not in log
+
+
+# ---- STAGE=test and STAGE=release: the service packages of services.txt ----
+
+ONE, DEVEL, TEST = ("localhost@warren:1", "localhost@warren:1-devel",
+                    "localhost@warren:1-test")
+FC45S = "localhost@bootstrap:fc45 localhost@bootstrap:fc45-devel"
+SERVICE_ILP = {"test": "%s %s %s %s %s" % (TOOLS, TEST, ONE, DEVEL, FC45S),
+               "release": "%s %s %s %s" % (TOOLS, ONE, DEVEL, FC45S)}
+SERVICE_LABEL = {"test": TEST, "release": ONE}
+HANDLERS, SERVICE = "warren-tag-handlers", "warren-test-service"
+SERVICES = "# order\n%s\n%s test\n" % (HANDLERS, SERVICE)
+HANDLER_FILES = {"30-units": "units\n", "warren-tags.sh": "tags\n"}
+TREE = dict(HANDLER_FILES, **{HANDLERS + ".recipe": RECIPE})
+TESTED = "skip\t%s=6.3.0 already built from 6.3.0-1 (6.3.0-1-1)\n" % HANDLERS
+NEW_STAGES = ["test", "release"]
+
+
+def service_run(tmp_path, stage, listing=SERVICES, on_label=False, **kw):
+    """A run of STAGE=test or release.  :1-test holds what the tree has of the
+    handlers, tested; the stage's label does too only with ``on_label``."""
+    held = {"1-test": {HANDLERS: TREE}}
+    if on_label:
+        held.setdefault(SERVICE_LABEL[stage].rpartition(":")[2], {})[HANDLERS] = TREE
+    elif stage == "test":
+        held = {}
+    kw.setdefault("held", held)
+    kw.setdefault("tested", {HANDLERS: TESTED} if stage == "release" else {})
+    kw.setdefault("extra_files", {HANDLERS: HANDLER_FILES})
+    return stage_run(tmp_path, stage, listing, recipes=(HANDLERS, SERVICE), **kw)
+
+
+def nothing_started(log):
+    for word in ("rmake_start", "rmake build", "rmake commit",
+                 "commit-source commit"):
+        assert word not in log, word
+
+
+def test_stage_test_builds_every_service_in_order_to_the_test_label(tmp_path):
+    p, log = service_run(tmp_path, "test")
+    assert p.returncode == 0, p.stderr
+    assert "rmake_write_config %s %s\n" % (TEST, SERVICE_ILP["test"]) in log
+    assert "source: ILP %s\n" % SERVICE_ILP["test"] in p.stdout
+    assert ONE + "\n" not in log and "1-stage1" not in log
+    lines = log.splitlines()
+    # the handlers are on the label before the service's dry run, which needs
+    # them
+    handlers = lines.index("rmake commit 7 -m %s: build from source" % HANDLERS)
+    dry = lines.index("rmake build --no-watch %s.recipe" % SERVICE)
+    assert handlers < dry
+    for name in (HANDLERS, SERVICE):
+        for step in ("dir-state", "commit", "decision"):
+            assert "commit-source %s %s [label %s]" % (step, name, TEST) in log
+        assert "rmake build --no-watch %s=%s\n" % (name, TEST) in log
+    assert "recipe-state" not in log
+    # the build root is checked for the dry run and the job of both
+    assert p.stdout.count("no toolchain capsule among") == 4
+
+
+def test_stage_release_builds_only_the_released_services_to_one(tmp_path):
+    p, log = service_run(tmp_path, "release")
+    assert p.returncode == 0, p.stderr
+    assert "rmake_write_config %s %s\n" % (ONE, SERVICE_ILP["release"]) in log
+    assert TEST not in SERVICE_ILP["release"].split()
+    assert "source: ILP %s\n" % SERVICE_ILP["release"] in p.stdout
+    assert "rmake build --no-watch %s=%s\n" % (HANDLERS, ONE) in log
+    assert "commit-source commit %s [label %s]" % (HANDLERS, ONE) in log
+    assert SERVICE not in log
+    # :1-test is only read, and before anything starts
+    on_test = [l for l in log.splitlines() if "[label %s]" % TEST in l]
+    assert on_test == ["commit-source %s %s [label %s]" % (s, HANDLERS, TEST)
+                       for s in ("dir-state", "decision")]
+    assert log.index(on_test[-1]) < log.index("rmake_start")
+    assert p.stdout.count("no toolchain capsule among") == 2
+
+
+@pytest.mark.parametrize("stage", NEW_STAGES)
+def test_service_stage_rerun_builds_nothing(tmp_path, stage):
+    p, log = service_run(tmp_path, stage, listing=HANDLERS + "\n",
+                         on_label=True, decision="skip")
+    assert p.returncode == 0, p.stderr
+    assert "source: skip:" in p.stdout
+    nothing_started(log)
+
+
+@pytest.mark.parametrize("stage", NEW_STAGES)
+def test_service_stage_commits_when_only_an_extra_file_differs(tmp_path, stage):
+    label = SERVICE_LABEL[stage].rpartition(":")[2]
+    # :1-test tested for a release; the stage's own label has an older script
+    held = {"1-test": {HANDLERS: TREE}}
+    held[label] = {HANDLERS: dict(TREE, **{"30-units": "older\n"})}
+    p, log = service_run(tmp_path, stage, listing=HANDLERS + "\n", held=held,
+                         decision="")
+    assert p.returncode == 0, p.stderr
+    assert "commit-source commit %s [label %s]" % (
+        HANDLERS, SERVICE_LABEL[stage]) in log
+
+
+ROOT_CASES = [({}, {}, "commit-source commit"),
+              ({"DRY_RUN_ONLY": HANDLERS}, {}, "commit-source commit"),
+              ({}, {"on_label": True}, "rmake commit")]
+
+
+@pytest.mark.parametrize("stage", NEW_STAGES)
+@pytest.mark.parametrize("env, how, stopped_before", ROOT_CASES,
+                         ids=["dry-run", "dry-run-only", "job"])
+def test_service_stage_refuses_a_stage1_toolchain_or_capsule_root(
+        tmp_path, stage, env, how, stopped_before):
+    # the root of a stage-2 build: its toolchain is that of 1-stage1
+    p, log = service_run(tmp_path, stage, info=STAGE_INFO["2"], **how, **env)
+    assert p.returncode == 1, p.stdout
+    assert "toolchain troves of another label" in p.stderr
+    assert stopped_before not in log and "rmake commit" not in log
+    p, log = service_run(tmp_path / "capsule", stage, info=CAPSULE_INFO, **how,
+                         **env)
+    assert p.returncode == 1, p.stdout
+    assert "toolchain capsules" in p.stderr
+    assert stopped_before not in log and "rmake commit" not in log
+
+
+@pytest.mark.parametrize("stage", NEW_STAGES)
+@pytest.mark.parametrize("kw, word, how, stopped_before", [
+    ({"dry_deps": OWNED_DEPS}, "userinfo:", {}, "commit-source commit"),
+    ({"job_deps": OWNED_DEPS}, "userinfo:", {"on_label": True}, "rmake commit"),
+    ({"troves": "a=1-1-1\n  a:rpm=1-1-1\n"}, "capsule", {}, "rmake commit"),
+    ({"caps": "a-1.fc45.aarch64.rpm\n"}, "capsule", {}, "rmake commit")],
+    ids=["owner-dry", "owner-job", "rpm", "capsule-file"])
+def test_service_stage_owner_and_capsule_refusals(tmp_path, stage, kw, word,
+                                                  how, stopped_before):
+    p, log = service_run(tmp_path, stage, **kw, **how)
+    assert p.returncode == 1, p.stdout
+    assert word in p.stderr
+    assert stopped_before not in log and "rmake commit" not in log
+
+
+@pytest.mark.parametrize("stage", NEW_STAGES)
+def test_service_stage_refuses_a_capsule_recipe(tmp_path, stage):
+    p, log = service_run(tmp_path, stage, recipe_text=CAPSULE_RECIPE)
+    assert p.returncode == 1 and "capsule recipe" in p.stderr
+    assert log == ""
+
+
+def untested(**kw):
+    out = {"held": {"1-test": {HANDLERS: TREE}}, "tested": {HANDLERS: TESTED}}
+    out.update(kw)
+    return out
+
+
+@pytest.mark.parametrize("kw, said", [
+    (untested(held={"1-test": {HANDLERS: dict(
+        TREE, **{HANDLERS + ".recipe": RECIPE + "# new\n"})}}), "differs"),
+    (untested(held={"1-test": {HANDLERS: dict(TREE, **{"30-units": "old\n"})}}),
+     "differs"),
+    (untested(held={"1-test": {HANDLERS: dict(TREE, gone="x\n")}}), "differs"),
+    (untested(held={}), "differs"),
+    (untested(tested={HANDLERS: "build\t%s=6.3.0: no binary built from 6.3.0-1\n"
+                      % HANDLERS}), "no binary of the tested source"),
+    (untested(tested={HANDLERS: "skip\t%s=6.4.0 already built from 6.4.0-1 "
+                      "(6.4.0-1-1)\n" % HANDLERS}), "no binary of the tested source"),
+    (untested(tested={HANDLERS: "unreadable"}), "cannot read")],
+    ids=["recipe", "extra-file", "removed-file", "no-source", "no-binary",
+         "other-version", "unreadable"])
+def test_stage_release_refuses_what_was_not_tested(tmp_path, kw, said):
+    p, log = service_run(tmp_path, "release", **kw)
+    assert p.returncode == 1, p.stdout
+    assert said in p.stderr and HANDLERS in p.stderr and TEST in p.stderr
+    nothing_started(log)
+    # the positive control
+    p, log = service_run(tmp_path / "ok", "release")
+    assert p.returncode == 0, p.stderr
+    assert "rmake commit 7" in log
+
+
+def test_one_untested_package_stops_the_release_before_a_tested_one(tmp_path):
+    p, log = stage_run(tmp_path, "release", "gmp\nmpfr\n",
+                       recipes=("gmp", "mpfr"),
+                       held={"1-test": {"gmp": {"gmp.recipe": RECIPE}}},
+                       tested={"gmp": "skip\tgmp=6.3.0 already built from "
+                                      "6.3.0-1 (6.3.0-1-1)\n"})
+    assert p.returncode == 1 and "mpfr" in p.stderr
+    nothing_started(log)
+
+
+def test_stage_release_dry_run_only_needs_no_tested_package(tmp_path):
+    p, log = service_run(tmp_path, "release", held={}, tested={},
+                         DRY_RUN_ONLY=HANDLERS)
+    assert p.returncode == 0, p.stderr
+    assert "DRY_RUN_ONLY, nothing is committed" in p.stdout
+    assert TEST not in log
+    assert "commit-source commit" not in log and "rmake commit" not in log
+
+
+def test_a_test_package_marked_in_services_reaches_no_other_stage(tmp_path):
+    p, log = stage_run(tmp_path, "2", "gmp\n", services="gmp test\n")
+    assert p.returncode == 1
+    assert "gmp" in p.stderr and "test package" in p.stderr
+    assert log == ""
+
+
+@pytest.mark.parametrize("stage, name", [
+    ("test", "warren-absent"), ("release", "warren-absent"),
+    ("release", SERVICE)])
+def test_service_stage_refuses_a_dry_run_of_a_name_it_does_not_build(
+        tmp_path, stage, name):
+    p, log = service_run(tmp_path, stage, DRY_RUN_ONLY=name)
+    assert p.returncode == 1, p.stdout
+    assert "DRY_RUN_ONLY" in p.stderr and name in p.stderr
+    assert log == ""
+
+
+def test_stage_release_of_test_packages_only_builds_nothing(tmp_path):
+    p, log = service_run(tmp_path, "release", listing=SERVICE + " test\n")
+    assert p.returncode == 0, p.stderr
+    assert "nothing to build" in p.stdout
+    assert log == ""
+
+
+@pytest.mark.parametrize("stage", NEW_STAGES)
+def test_service_stage_in_local_mode_logs_and_exits_0(tmp_path, stage):
+    r = run(tmp_path, str(tmp_path), REPO_MODE="local", STAGE=stage)
+    assert r.returncode == 0, r.stderr
+    assert "stage %s" % stage in r.stdout and "--repo local" in r.stdout
+    assert not (tmp_path / "calls").exists()

@@ -4,6 +4,9 @@
 # directory (Conary refuses to cook as root; build-source.sh uses setpriv).
 #
 #   commit-source.sh recipe-state NAME   -> unchanged | commit
+#   commit-source.sh dir-state NAME      -> unchanged | commit, comparing every
+#                                        file of recipes/NAME (recipe-state
+#                                        compares the recipe only)
 #   commit-source.sh commit NAME         commit recipes/NAME/NAME.recipe, and the
 #                                        other files of recipes/NAME (the sources
 #                                        it adds), as the next count of
@@ -29,11 +32,11 @@ cmd=${1:-}
 [ $# -eq 0 ] || shift
 name=${1:-}
 case $cmd in
-recipe-state | commit | decision | capsule-files)
+recipe-state | dir-state | commit | decision | capsule-files)
     [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || { echo "usage: $0 $cmd NAME" >&2; exit 2; }
     ;;
 rq | showcs) ;;
-*) echo "usage: $0 recipe-state|commit|decision|capsule-files NAME | rq ARGS... | showcs FILE ARGS..." >&2; exit 2 ;;
+*) echo "usage: $0 recipe-state|dir-state|commit|decision|capsule-files NAME | rq ARGS... | showcs FILE ARGS..." >&2; exit 2 ;;
 esac
 RECIPE=$HERE/recipes/${name:-none}/${name:-none}.recipe
 case $cmd in
@@ -69,10 +72,14 @@ checkout() {
 }
 
 case $cmd in
-recipe-state)
+recipe-state | dir-state)
     if ! have_source; then echo commit; exit 0; fi
     checkout || exit 1
-    python3 "$HERE/source_state.py" recipe-decision "$RECIPE" "$dir/$name.recipe"
+    if [ "$cmd" = dir-state ]; then
+        python3 "$HERE/source_state.py" dir-decision "$HERE/recipes/$name" "$dir"
+    else
+        python3 "$HERE/source_state.py" recipe-decision "$RECIPE" "$dir/$name.recipe"
+    fi
     rm -rf "$dir"
     ;;
 commit)

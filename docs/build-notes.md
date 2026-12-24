@@ -1176,7 +1176,9 @@ capsule on the label (`--repo local`) is planned like any other capsule.
 `STAGE=1 build-source.sh WORKDIR` and `STAGE=2 build-source.sh WORKDIR` (hosted
 mode, the same container and checks as above) build the recipes of a list file
 and commit them to a Warren label instead of `localhost@bootstrap:fc45`. Unset
-`STAGE` is the zlib-ng-compat path above, unchanged. Any other value exits 2;
+`STAGE` is the zlib-ng-compat path above, unchanged. `STAGE=test` and
+`STAGE=release` build the service packages (see "Service packages"). Any other
+value exits 2;
 with `--repo local` a staged run logs that and exits 0. `run-proof.sh` does not
 run a stage yet.
 
@@ -1185,6 +1187,8 @@ run a stage yet.
 | `localhost@warren:tools` | conary, conary-policy | `commit-tools.sh` | |
 | `localhost@warren:1-stage1` | stage-1 toolchain, built against fc45 | `STAGE=1` | tools, 1-stage1, fc45, fc45-devel |
 | `localhost@warren:1` | stage-2 runtime packages | `STAGE=2` | tools, 1-stage1, fc45, fc45-devel |
+| `localhost@warren:1` | released service packages | `STAGE=release` | tools, 1, 1-devel, fc45, fc45-devel |
+| `localhost@warren:1-test` | service packages to be tried | `STAGE=test` | tools, 1-test, 1, 1-devel, fc45, fc45-devel |
 | `localhost@warren:1-devel` | stage-2 build-only packages | `STAGE=2`, names declared `devel` | as `:1` |
 
 (all `localhost@warren:`/`localhost@bootstrap:` labels are written in full in the
@@ -2946,8 +2950,89 @@ directory needs `/proc`:
 
     devenv/run-rmake --root sh -c 'cd /distro && python3 -m pytest -q -p no:cacheprovider tests/test_warren_test_service.py'
 
-The package is not listed in `toolchain-stage*.txt` or `source-built.txt` and
-has not been committed to any label.
+The package is listed in `services.txt` as `test`, so it goes to
+`localhost@warren:1-test` only. No version of it has been committed to any
+label.
+
+## Service packages (build-source.sh with STAGE=test or STAGE=release)
+
+`services.txt` lists the packages that are built with the stage-2 toolchain and
+are not part of it: `NAME [release|test]`, in build order, `release` the
+default. A `test` package exists to be tried and is never released.
+
+| `STAGE` | builds | to | install label path of the build |
+|---|---|---|---|
+| `test` | every listed package | `localhost@warren:1-test` | tools, 1-test, 1, 1-devel, fc45, fc45-devel |
+| `release` | those not marked `test` | `localhost@warren:1` | tools, 1, 1-devel, fc45, fc45-devel |
+
+Both take the toolchain from `:1` and `:1-devel`. `1-stage1` is on neither path:
+these packages are not part of the toolchain and need none of stage 1's build
+tools. `test` searches `1-test` first, so a package finds the version of another
+one that is being tried, `warren-tag-handlers` for one. `release` does not
+search `1-test` at all: a released package is not built with test packages, and
+`warren-tag-handlers` comes from `:1`.
+
+A service package is built, tried and released like this (hosted mode, the same
+container and checks as the other stages, from the `conary` checkout):
+
+    devenv/run-rmake --root env REPO_MODE=hosted STAGE=test DRY_RUN_ONLY=NAME \
+        bash /distro/build-source.sh /distro/work
+    devenv/run-rmake --root env REPO_MODE=hosted STAGE=test \
+        bash /distro/build-source.sh /distro/work
+    # try the packages of localhost@warren:1-test
+    devenv/run-rmake --root env REPO_MODE=hosted STAGE=release DRY_RUN_ONLY=NAME \
+        bash /distro/build-source.sh /distro/work
+    devenv/run-rmake --root env REPO_MODE=hosted STAGE=release \
+        bash /distro/build-source.sh /distro/work
+
+`DRY_RUN_ONLY` must name a package that the stage builds. It builds against what
+the labels already hold, so the first `DRY_RUN_ONLY=warren-test-service` fails
+until `warren-tag-handlers` is on `1-test`; a whole `STAGE=test` run works,
+because each package is committed and built before the next one's dry run. A
+release dry run needs the handlers on `:1` in the same way.
+
+**Changed means any file.** A service package is mostly files next to its
+recipe (handlers, units, configuration), so both stages compare the whole of
+`recipes/NAME` with `NAME:source` (`commit-source.sh dir-state`: names and
+bytes). The other stages compare the recipe file alone (`recipe-state`): there a
+change to a patch or a check script only is not seen.
+
+**The release guard.** Before rMake starts, `STAGE=release` checks every package
+it builds: `recipes/NAME` equals `NAME:source` on `1-test`, and a binary of the
+tree's version was built from the latest source there. A package that differs,
+has no source or binary there, or cannot be read stops the run, also for the
+other packages. `DRY_RUN_ONLY` is not affected.
+
+**A test package never reaches `:1`.** `STAGE=release` leaves it out of the
+list, every staged run checks each name and label against the marks of
+`services.txt` (`source_state.py refuse-test-label`), and a name
+`warren-test-*` that is not marked `test` is an error. Give every test package
+such a name: a forgotten mark on another name is not noticed. All stages read
+`services.txt` for this check, so a malformed line there stops the toolchain
+stages too.
+
+The other checks are those of the toolchain stages: no capsule recipe, no
+capsule on the label, no `userinfo:` or `groupinfo:` requirement, and the build
+root, for the dry run and for the job. The root check is that of `STAGE=2` with
+`--require-label` for `:1` and `:1-devel`. A package that compiles nothing
+passes it with the `glibc` and `gcc` libraries of `:1` that dependency
+resolution brings in. Its recipe must still build-require `glibc:runtime`:
+nothing else asks for `ldconfig`, and without it the build root is not set up
+(`/sbin/ldconfig: No such file or directory`, `tag scripts exited with status
+127`). The one capsule accepted is the `libxcrypt` runtime.
+
+Limits:
+
+- A release is a rebuild, not a promotion: the source and binary on `:1` are
+  new troves, and their source counts can differ from those on `1-test`.
+- The guard proves that a package's own files were tested, not that they were
+  tested with the current `warren-tag-handlers`. A change to the handlers does
+  not rebuild an unchanged service.
+- **A version cannot go back.** The latest source is the highest version (10
+  comes after 9), not the last committed one. After 6 is on a label, setting a
+  recipe back to 1 commits a new source count of 1, then stops with "expected a
+  source without a binary": the source count is spent and nothing is built.
+  Give the old content a higher version instead.
 
 ## Configuration files (tests/test_config_files.py)
 

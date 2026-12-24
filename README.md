@@ -79,6 +79,9 @@ To use the repository server in a VM instead:
 | `image` | makes a bootable GPT disk image |
 | `boot-qemu`, `boot-lima` | boot the image and check the result |
 
+The toolchain stages (`STAGE=1`, `2`) and the service stages (`STAGE=test`,
+`release`) are stages of `build-source.sh`, not of `run-proof.sh`.
+
 `./run-proof.sh --from STAGE` and `--only STAGE` run part of it. The details of
 every stage are in [docs/build-notes.md](docs/build-notes.md).
 

@@ -1,0 +1,10 @@
+# Service packages, built by `STAGE=test build-source.sh WORKDIR` (all of them,
+# to localhost@warren:1-test) and `STAGE=release build-source.sh WORKDIR` (to
+# localhost@warren:1), in build order.  One `NAME [release|test]` per line,
+# recipes/NAME/NAME.recipe must exist; '#' starts a comment.  release (the
+# default) is built in both stages; test is never built for :1.  Name every
+# test package warren-test-*: the mark cannot be forgotten then.  A package on
+# a label cannot be taken back.
+#
+warren-tag-handlers
+warren-test-service test

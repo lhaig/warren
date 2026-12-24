@@ -1,9 +1,19 @@
 """commit-source.sh commit: the recipe and the other files of recipes/NAME (the
 sources a recipe adds: patches, check scripts, lists) are committed with it.
-The repository tools are stubs that log to $BOOT/calls.log."""
+The repository tools are stubs that log to $BOOT/calls.log; the last tests run
+real cvc and conary against a scratch repository."""
+import os
+import shutil
+import subprocess
+import sys
 
+import pytest
 
+import source_state
 from script_stub import run_copy, script_copy
+
+TESTS = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(TESTS)
 
 # repo_conary rq NAME:source answers from $HAVE_SOURCE; repo_cvc newpkg and
 # checkout make the directory the script works in
@@ -70,3 +80,118 @@ def test_a_package_on_the_label_keeps_tracked_files_and_adds_new_ones(tmp_path):
     assert not [l for l in lines if "check-results.sh" in l]
     assert "repo_cvc add --text expected-fail.txt" in lines
     assert lines[-1].startswith("repo_cvc commit")
+
+
+# ---- the real service recipes, committed with real cvc ----
+
+TEST_LABEL = "localhost@warren:1-test"
+# lib/repo.sh as it is, with cvc and conary on the in-process repository
+SCRATCH_REPO = r'''
+repo_probe() { :; }
+_scratch() {
+    HOME=$BOOT/home PYTHONPATH=$SRC CONARY_POLICY_PATH=$POLICY \
+        PATH=/usr/bin:$PATH python3 "$SCRATCH_CONARY" --command "$SCRATCH_REPO" "$@"
+}
+repo_cvc() { _scratch cvc "$@"; }
+repo_conary() { _scratch conary "$@"; }
+'''
+
+
+class Committed:
+    """commit-source.sh on a copy of recipes/NAME and a scratch repository."""
+
+    def __init__(self, tmp_path, name):
+        if not os.environ.get("CONARY_POLICY_PATH"):
+            pytest.skip("CONARY_POLICY_PATH is not set (run in devenv)")
+        self.name, self.tmp = name, tmp_path
+        self.w = script_copy(tmp_path, "commit-source.sh", "",
+                             links=("source_state.py",))
+        with open(os.path.join(HERE, "lib", "repo.sh")) as f:
+            (self.w / "lib" / "repo.sh").write_text(f.read() + SCRATCH_REPO)
+        self.tree = self.w / "recipes" / name
+        shutil.copytree(os.path.join(HERE, "recipes", name), self.tree)
+        self.recipe = self.tree / (name + ".recipe")
+        (tmp_path / "boot").mkdir()
+        (tmp_path / "repository").mkdir()
+        for f in ("ca.crt", "pw"):
+            (tmp_path / f).write_text("x\n")
+        # nothing of the hosted repository: every setting is a temporary one
+        self.env = dict(
+            REPO_MODE="hosted",
+            REPO_URL="https://127.0.0.1:1/conary/",
+            REPO_CA=str(tmp_path / "ca.crt"), REPO_PWFILE=str(tmp_path / "pw"),
+            REPO_LABEL=TEST_LABEL,
+            SCRATCH_CONARY=os.path.join(TESTS, "scratch_conary.py"),
+            SCRATCH_REPO=str(tmp_path / "repository"))
+
+    def __call__(self, command):
+        p, _ = run_copy(self.w, "commit-source.sh", self.tmp / "boot",
+                        [command, self.name], **self.env)
+        assert p.returncode == 0, p.stdout + p.stderr
+        return p.stdout.strip()
+
+    def checkout(self):
+        """{file: bytes} of the label's :source."""
+        d = self.tmp / "checkout"
+        shutil.rmtree(d, ignore_errors=True)
+        p = subprocess.run(
+            [sys.executable, self.env["SCRATCH_CONARY"], "--command",
+             self.env["SCRATCH_REPO"], "cvc", "checkout", "--dir", str(d),
+             "%s=%s" % (self.name, TEST_LABEL)],
+            env=dict(os.environ, HOME=str(self.tmp / "boot" / "home")),
+            cwd=str(self.tmp), stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, timeout=60)
+        assert p.returncode == 0, p.stdout + p.stderr
+        return {f.name: f.read_bytes() for f in d.iterdir() if f.name != "CONARY"}
+
+    def files(self):
+        return {f.name: f.read_bytes() for f in self.tree.iterdir()}
+
+    def set_version(self, version):
+        """Change the version line of the recipe and nothing else."""
+        old = source_state.recipe_version(self.recipe.read_text())
+        text = self.recipe.read_text()
+        line = "    version = '%s'\n"
+        assert text.count(line % old) == 1
+        self.recipe.write_text(text.replace(line % old, line % version))
+
+    def commit_and_check(self, source):
+        assert self("dir-state") == "commit"
+        self("commit")
+        assert self.checkout() == self.files()
+        assert self("dir-state") == "unchanged"
+        action, _, why = self("decision").partition("\t")
+        assert action == "build" and why.endswith("no binary built from " + source), why
+
+
+def test_versions_of_the_tag_handlers_commit_one_after_another(tmp_path):
+    pkg = Committed(tmp_path, "warren-tag-handlers")
+    pkg.commit_and_check("1.0-1")
+    # 10 sorts below 9 as text
+    for version in ("9", "10"):
+        pkg.set_version(version)
+        pkg.commit_and_check(version + "-1")
+
+
+def test_a_change_to_an_extra_file_only_is_a_new_source(tmp_path):
+    pkg = Committed(tmp_path, "warren-tag-handlers")
+    pkg.commit_and_check("1.0-1")
+    units = pkg.tree / "30-units"
+    data = units.read_bytes()
+    # the same size
+    units.write_bytes(data.replace(b"a", b"A", 1))
+    # the recipe alone does not show it
+    assert pkg("recipe-state") == "unchanged"
+    pkg.commit_and_check("1.0-2")
+    # a file more, then that file gone
+    (pkg.tree / "extra.conf").write_text("x\n")
+    pkg.commit_and_check("1.0-3")
+    (pkg.tree / "extra.conf").unlink()
+    pkg.commit_and_check("1.0-4")
+
+
+def test_the_test_service_commits_a_second_version(tmp_path):
+    pkg = Committed(tmp_path, "warren-test-service")
+    pkg.commit_and_check("1-1")
+    pkg.set_version("2")
+    pkg.commit_and_check("2-1")

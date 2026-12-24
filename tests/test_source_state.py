@@ -212,6 +212,123 @@ def test_the_tracked_stage_lists_parse_and_name_recipes_that_exist():
             assert os.path.exists(os.path.join(HERE, "recipes", name, name + ".recipe"))
 
 
+# ---- the service stages (build-source.sh with STAGE=test or release) ----
+
+ONE, TEST = "localhost@warren:1", "localhost@warren:1-test"
+SERVICES = "handlers\nservice test  # never released\ndaemon release\n"
+
+
+def test_service_stage_labels_and_install_label_paths():
+    common = ("localhost@warren:1 localhost@warren:1-devel "
+              "localhost@bootstrap:fc45 localhost@bootstrap:fc45-devel")
+    assert source_state.stage_config("test") == (
+        "services.txt", TEST,
+        "localhost@warren:tools localhost@warren:1-test " + common)
+    # no test package can satisfy a released build's requirement
+    assert source_state.stage_config("release") == (
+        "services.txt", ONE, "localhost@warren:tools " + common)
+
+
+def test_service_list_test_builds_all_and_release_the_unmarked():
+    assert source_state.read_stage_list(SERVICES, "test") == [
+        ("handlers", TEST), ("service", TEST), ("daemon", TEST)]
+    assert source_state.read_stage_list(SERVICES, "release") == [
+        ("handlers", ONE), ("daemon", ONE)]
+
+
+@pytest.mark.parametrize("stage", ["test", "release"])
+@pytest.mark.parametrize("text", [
+    "a devel\n", "a runtime\n", "a tset\n", "a test x\n", "bad/name\n",
+    "a test\na\n", "a\na test\n"])
+def test_service_list_is_validated_whole_in_both_stages(stage, text):
+    with pytest.raises(ValueError):
+        source_state.read_stage_list(text, stage)
+
+
+@pytest.mark.parametrize("stage", ["1", "2"])
+def test_toolchain_lists_refuse_the_service_words(stage):
+    for word in ("test", "release"):
+        with pytest.raises(ValueError):
+            source_state.read_stage_list("gmp %s\n" % word, stage)
+
+
+@pytest.mark.parametrize("text, stage", [
+    ("warren-test-service\n", "release"), ("warren-test-x release\n", "release"),
+    ("warren-test-service\n", "1"), ("warren-test-service\n", "2"),
+    ("warren-test-service devel\n", "2")])
+def test_a_warren_test_name_is_never_listed_for_another_label(text, stage):
+    with pytest.raises(ValueError, match="test package"):
+        source_state.read_stage_list(text, stage)
+    assert source_state.read_stage_list("warren-test-service test\n", "release") == []
+
+
+def test_refuse_test_label_refuses_a_marked_name_on_any_other_label(tmp_path):
+    source_state.refuse_test_label(SERVICES, "service", TEST)
+    source_state.refuse_test_label(SERVICES, "handlers", ONE)
+    for label in (ONE, ONE + "-devel", ONE + "-stage1"):
+        with pytest.raises(ValueError, match="test package"):
+            source_state.refuse_test_label(SERVICES, "service", label)
+    f = tmp_path / "services.txt"
+    f.write_text(SERVICES)
+    cmd = ["refuse-test-label", str(f)]
+    assert source_state.main(cmd + ["service", ONE]) == 1
+    assert source_state.main(cmd + ["service", TEST]) == 0
+    # no list, nothing marked
+    assert source_state.main(["refuse-test-label", str(tmp_path / "none"),
+                              "service", ONE]) == 0
+
+
+def test_the_tracked_service_list():
+    with open(os.path.join(HERE, "services.txt")) as f:
+        text = f.read()
+    assert source_state.read_stage_list(text, "test") == [
+        ("warren-tag-handlers", TEST), ("warren-test-service", TEST)]
+    assert source_state.read_stage_list(text, "release") == [
+        ("warren-tag-handlers", ONE)]
+    for name, _ in source_state.read_stage_list(text, "test"):
+        assert os.path.exists(os.path.join(HERE, "recipes", name, name + ".recipe"))
+
+
+def test_dir_decision_compares_names_and_bytes_of_every_file(tmp_path, capsys):
+    tree, held = tmp_path / "tree", tmp_path / "held"
+    for d in (tree, held):
+        d.mkdir()
+        (d / "a.recipe").write_bytes(b"r\n")
+        (d / "run").write_bytes(b"x\n")
+    # conary's state file is no source
+    (held / "CONARY").write_text("state\n")
+    cmd = ["dir-decision", str(tree), str(held)]
+
+    def said():
+        assert source_state.main(cmd) == 0
+        return capsys.readouterr().out
+
+    assert said() == "unchanged\n"
+    (tree / "run").write_bytes(b"y\n")      # the same size
+    assert said() == "commit\n"
+    (tree / "run").write_bytes(b"x\n")
+    (tree / "new").write_bytes(b"")
+    assert said() == "commit\n"
+    (tree / "new").unlink()
+    (tree / "run").unlink()
+    assert said() == "commit\n"
+
+
+@pytest.mark.parametrize("old, new", [("1", "2"), ("9", "10"), ("1.0", "1.1")])
+def test_a_later_version_is_the_latest_source_and_needs_a_build(old, new):
+    sources = "a:source=%s-1\na:source=%s-1\n" % (new, old)
+    binaries = "a=%s-1-1\n  a:runtime=%s-1-1\n" % (old, old)
+    assert source_state.latest_source(sources, "a") == new + "-1"
+    assert source_state.build_decision(sources, binaries, "a")[0] == "build"
+
+
+def test_a_lower_version_committed_later_is_not_the_latest_source():
+    # a limit: going back to a lower version is answered with the higher one
+    action, why = source_state.build_decision(
+        "a:source=1-2\na:source=6-1\n", "a=6-1-1\n  a:runtime=6-1-1\n", "a")
+    assert action == "skip" and why.startswith("a=6 already built from")
+
+
 CAPSULE_TROVES = "glibc=2.43-1-1\n  glibc:rpm=2.43-1-1\n"
 BUILT_TROVES = "glibc=2.43-2-1\n  glibc:runtime=2.43-2-1\n  glibc:devel=2.43-2-1\n"
 
