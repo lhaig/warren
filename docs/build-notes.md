@@ -54,7 +54,7 @@ checkout (`devenv/run` is documented in `conary/devenv/README.md`):
 - `live-updates.sh [IMAGE]`, `lib/live-updates-guest.sh`, `lib/lima-vm.sh`: the tag handlers on a running systemd, in a throwaway Lima VM (below).
 - `repo-vm.sh up|status|deploy|down|destroy`, `lib/repo-vm-guest.sh`: the hosted Conary repository in a Lima VM, on the macOS host (below).
 - `build-source.sh WORKDIR`, `commit-source.sh`, `lib/rmake.sh`, `source_state.py`, `source-built.txt`: the `source` stage, zlib-ng-compat built from source by rMake (below).
-- `commit-devel.sh WORKDIR`, `devel/manifest-devel.tsv`: the toolchain and cmake capsules on `localhost@bootstrap:fc45-devel` (below).
+- `commit-devel.sh WORKDIR`, `devel/manifest-devel.tsv`: the toolchain, cmake and library capsules on `localhost@bootstrap:fc45-devel` (below).
 - `run-proof.sh`: the whole proof in one command, on the macOS host (below).
 - `compare_stages.py ROOT_A ROOT_B`: compare two installed roots of one package (below, "Self-hosting proof").
 - `tests/`: pytest tests (`-m "not slow"` skips the ones that start a server).
@@ -2453,9 +2453,12 @@ names, `glibc-devel` pinned to the version-release of the runtime glibc on
 fc45, Fedora's signed build from Koji; re-pin it whenever the runtime glibc
 moves, `commit-devel.sh` refuses to commit otherwise), the C++ compiler that
 builds the stage-1 gcc (`gcc-c++` and `libstdc++-devel`, added 2026-12-22, the
-same Fedora build as the `gcc` capsule; stage 2 must not use them) and the
-closure of cmake on top of fc45 and the toolchain (`cmake`, `cmake-data`, `cmake-filesystem`,
-`emacs-filesystem`, `jsoncpp`, `libuv`, `rhash`, `vim-filesystem`).
+same Fedora build as the `gcc` capsule; stage 2 must not use them), the closure
+of cmake on top of fc45 and the toolchain (`cmake`, `cmake-data`,
+`cmake-filesystem`, `emacs-filesystem`, `jsoncpp`, `libuv`, `rhash`,
+`vim-filesystem`) and what chrony is built with (`libcap-devel` and
+`libseccomp-devel`, added 2026-12-25, each the Fedora build of its runtime
+capsule on fc45; their `pkg-config` is on fc45 too).
 `commit-devel.sh WORKDIR` (hosted mode, as the owner of `/build`) refuses a name
 that is on fc45, checks every rpm against its sha256 and Fedora's signature before
 the first commit (a capsule on a label cannot be removed), then runs
@@ -2936,8 +2939,8 @@ keeps its users, groups and directories, as with RPM.
 
 The package requires `file: /usr/bin/systemd-sysusers`, `file:
 /usr/bin/systemd-tmpfiles`, and for the units handler `file:
-/usr/bin/systemctl`, `mkdir`, `mv`, `rm` and `sleep`. Conary's `Provides` policy exports
-the files of the bin directories as `file:`, also from capsules, so today they
+/usr/bin/systemctl`, `mkdir`, `mv`, `rm` and `sleep`. Conary's `Provides`
+policy exports the files of the bin directories as `file:`, also from capsules, so today they
 resolve to the `systemd-sysusers`, `systemd` and `coreutils` capsules, and later
 to a source-built systemd with no change to the recipe. A trove requirement such
 as `systemd:rpm` would break then, and `r.Requires` has no `rpm:` form:

@@ -22,6 +22,8 @@ CMAKE = {"cmake", "cmake-data", "cmake-filesystem", "emacs-filesystem",
          "jsoncpp", "libuv", "rhash", "vim-filesystem"}
 # the C++ compiler that builds the stage-1 gcc
 GXX = {"gcc-c++", "libstdc++-devel"}
+# the libraries chronyd is linked to, whose runtime capsules are on fc45
+CHRONY = {"libcap-devel": "libcap", "libseccomp-devel": "libseccomp"}
 
 
 @pytest.fixture(scope="module")
@@ -29,10 +31,11 @@ def entries():
     return manifest.read_manifest(MANIFEST)
 
 
-def test_exactly_the_toolchain_the_cmake_closure_and_gxx(entries):
+def test_exactly_the_toolchain_and_the_build_requirements_of_packages(entries):
     names = [e.name for e in entries]
     assert names == sorted(names)
-    assert set(names) == TOOLCHAIN | CMAKE | GXX and len(names) == 27
+    assert set(names) == TOOLCHAIN | CMAKE | GXX | set(CHRONY)
+    assert len(names) == 29
 
 
 def test_every_line_is_pinned(entries):
@@ -52,16 +55,19 @@ def test_gxx_is_the_build_of_the_gcc_capsule(entries):
             gcc.epoch, gcc.version, gcc.release, gcc.arch), name
 
 
-def test_glibc_devel_is_the_glibc_of_work_manifest(entries):
+@pytest.mark.parametrize("devel_name,runtime_name", sorted(
+    dict(CHRONY, **{"glibc-devel": "glibc"}).items()))
+def test_a_devel_capsule_is_the_build_of_its_runtime_capsule(
+        entries, devel_name, runtime_name):
     """work/manifest.tsv is the fetch result the runtime label is committed
-    from: glibc-devel must carry its glibc's version-release."""
+    from: glibc-devel, for one, must carry its glibc's version-release."""
     runtime = os.path.join(HERE, "work", "manifest.tsv")
     if not os.path.exists(runtime):
         pytest.skip("no work/manifest.tsv")
-    glibc = {e.name: e for e in manifest.read_manifest(runtime)}["glibc"]
-    devel = {e.name: e for e in entries}["glibc-devel"]
+    library = {e.name: e for e in manifest.read_manifest(runtime)}[runtime_name]
+    devel = {e.name: e for e in entries}[devel_name]
     assert (devel.epoch, devel.version, devel.release, devel.arch) == (
-        glibc.epoch, glibc.version, glibc.release, glibc.arch)
+        library.epoch, library.version, library.release, library.arch)
 
 
 def _glibc_devel(release):
