@@ -3765,3 +3765,27 @@ the test image:
     CHECK OK reinstall: handlers installed before, version 1 alone: enabled, not started; user existed already
     CHECK OK stays-stopped: unit changed while stopped: still inactive, 1 reload
     CHECK OK remove-handlers: MainPID 1361 kept, still enabled
+
+## Release of the handlers and chrony (2026-12-25)
+
+`STAGE=release` committed the two packages of `services.txt` that are not marked
+`test` to `localhost@warren:1` (365 seconds; chrony's build took 175):
+
+| package | on `localhost@warren:1` | tested on `localhost@warren:1-test` as |
+|---|---|---|
+| warren-tag-handlers | 1.0-1-1 | 1.0-2-1 |
+| chrony | 4.9-1-1 | 4.9-1-1 |
+
+- The handlers' source count is lower on `:1` because each label counts its own
+  source commits. The first version of the handlers was never on `:1`.
+- `conary rq` lists the same files with the same SHA-1s, owners, modes, tags and
+  dependencies for both packages on both labels.
+- The build roots held no toolchain capsule (252 and 297 troves). The repository
+  password and the bus private keys were in no rMake log, file or argv.
+- A second run skipped both packages in 3 seconds and committed nothing.
+- `run-proof.sh --repo hosted --from root` passed: root, image, QEMU and Lima.
+  It proves that `group-bootstrap` is not affected. It does not install the new
+  packages: they are not in that group. Their boot proof is the one of
+  `group-warren-test`, with the builds of `1-test`.
+- The version lists of all seven labels were compared before and after. Only the
+  two packages and their sources were added, all on `:1`.
