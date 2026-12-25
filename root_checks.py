@@ -23,6 +23,13 @@
                                                      /usr/lib64 line as ACTUAL)
   root_checks.py passwd-check ROOT                -> root, sshd, systemd-* users
                                                      and their groups; exit 1
+  root_checks.py pinned NAME[=LABEL/VERSION] < conary-query-full-versions
+                                                  -> exit 1 unless NAME is
+                                                     installed once, at that
+                                                     version when one is given
+  root_checks.py service-root ROOT                -> what the offline install did
+                                                     for the service packages of
+                                                     the test group; exit 1
   root_checks.py version VERSION_PREFIX < conary-version
                                                   -> exit 1 unless it starts so
 
@@ -222,6 +229,87 @@ def classify_verify(diffs, ghosts=frozenset(), accepted=None,
     return ok, bad
 
 
+def pinned_problem(spec, query_text):
+    """Why ``conary query NAME --full-versions`` does not show the trove SPEC
+    (NAME or NAME=label/version) installed exactly once, or None."""
+    name, eq, version = spec.partition("=")
+    lines = [l for l in query_text.splitlines() if l.strip()]
+    good = (len(lines) == 1 and
+            (lines[0] == "%s=/%s" % (name, version) if eq
+             else lines[0].startswith(name + "=")))
+    return None if good else "want %s once, installed: %s" % (
+        spec, " ".join(lines) or "none")
+
+
+# The service packages of the test group (services.txt), as their recipes and
+# presets ship them: what an install into a root without /proc must have done.
+SERVICE_USERS = ("chrony", "warrentest")
+# the units that got their preset (30-units' known list)
+SERVICE_UNITS = ("chrony-wait.service", "chronyd-restricted.service",
+                 "chronyd.service", "warrentestd.service")
+ENABLED_UNITS = ("chronyd.service", "warrentestd.service")
+DISABLED_UNITS = ("chrony-wait.service", "chronyd-restricted.service",
+                  "systemd-timesyncd.service")
+# left to the boot: systemd-tmpfiles does not run without /proc
+BOOT_DIRECTORIES = ("/var/lib/chrony", "/var/log/chrony",
+                    "/var/lib/warrentest")
+
+
+def enablement_links(root):
+    """{unit: [its .wants or .requires directories]} of /etc/systemd/system."""
+    out = collections.defaultdict(list)
+    top = os.path.join(root, "etc/systemd/system")
+    for entry in sorted(os.listdir(top)):
+        directory = os.path.join(top, entry)
+        if entry.endswith((".wants", ".requires")) and os.path.isdir(directory):
+            for unit in os.listdir(directory):
+                if os.path.islink(os.path.join(directory, unit)):
+                    out[unit].append(entry)
+    return dict(out)
+
+
+def service_root(root):
+    """(lines to print, problems) of the service packages in ROOT."""
+    report, problems = [], []
+    users = read_colon_file(os.path.join(root, "etc/passwd"))
+    groups = read_colon_file(os.path.join(root, "etc/group"))
+    for name in SERVICE_USERS:
+        if name not in users or name not in groups:
+            problems.append("no user and group %s" % name)
+        else:
+            report.append("user and group %s created" % name)
+    try:
+        with open(os.path.join(root, "var/lib/warren/units")) as fh:
+            known = sorted(fh.read().split())
+    except FileNotFoundError:
+        known = []
+    report.append("/var/lib/warren/units: %s" % (" ".join(known) or "empty"))
+    if known != sorted(SERVICE_UNITS):
+        problems.append("the known list is not %s" % " ".join(SERVICE_UNITS))
+    links = enablement_links(root)
+    for unit in ENABLED_UNITS:
+        if unit not in links:
+            problems.append("%s is not enabled" % unit)
+        else:
+            report.append("%s enabled: %s" % (unit, " ".join(links[unit])))
+    for unit in DISABLED_UNITS:
+        if unit in links:
+            problems.append("%s is enabled: %s" % (unit, " ".join(links[unit])))
+        else:
+            report.append("%s not enabled" % unit)
+    try:
+        st = os.lstat(os.path.join(root, "etc/chrony.keys"))
+        report.append("/etc/chrony.keys %o uid %d gid %d"
+                      % (st.st_mode & 0o7777, st.st_uid, st.st_gid))
+    except FileNotFoundError:
+        problems.append("no /etc/chrony.keys")
+    for path in BOOT_DIRECTORIES:
+        report.append("%s %s" % (
+            path, "exists" if os.path.lexists(root + path)
+            else "absent: left to the boot"))
+    return report, problems
+
+
 def read_colon_file(path):
     names = set()
     with open(path, encoding="utf-8", errors="surrogateescape") as fh:
@@ -323,6 +411,18 @@ def main(argv=None):
             users = sorted(u for u in read_colon_file(
                 os.path.join(etc, "passwd")) if u.startswith("systemd-"))
             print("passwd ok: root, sshd, %s" % ", ".join(users))
+        return 1 if problems else 0
+    if cmd == "pinned" and len(argv) == 2:
+        query = sys.stdin.read()
+        problem = pinned_problem(argv[1], query)
+        print(problem or "installed: %s" % query.strip())
+        return 1 if problem else 0
+    if cmd == "service-root" and len(argv) == 2:
+        report, problems = service_root(argv[1])
+        for line in report:
+            print(line)
+        for p in problems:
+            print("FAIL %s" % p)
         return 1 if problems else 0
     if cmd == "version" and len(argv) == 2:
         text = sys.stdin.read().strip()

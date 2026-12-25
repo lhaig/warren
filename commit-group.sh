@@ -19,6 +19,8 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/repo.sh
 . "$HERE/lib/repo.sh"
+# shellcheck source=lib/group_commit.sh
+. "$HERE/lib/group_commit.sh"
 
 [ $# -eq 1 ] || { echo "usage: $0 WORKDIR" >&2; exit 2; }
 [ -d "$1" ] || { echo "no directory $1" >&2; exit 2; }
@@ -100,33 +102,13 @@ if [ "$action" = skip ]; then
 fi
 echo "commit-group: $action"
 
-dir=$BOOT/checkouts/$GROUP
-
 # every step is chained with && / || return: the caller runs it in an `if`
 do_one() {
     mkdir -p "$OUT" || return 1
     python3 "$STATE" ${pins[@]+"${pins[@]}"} render "$MANIFEST" "$conary_version" "$REPO_LABEL" \
         > "$OUT/$GROUP.recipe.part" &&
         mv "$OUT/$GROUP.recipe.part" "$OUT/$GROUP.recipe" || return 1
-    rm -rf "$dir"
-    case $action in
-    full)
-        mkdir -p "$dir" || return 1
-        # a copy: /build is another filesystem, a hard link cannot work;
-        # newpkg adds a recipe that is already in the directory
-        cp "$OUT/$GROUP.recipe" "$dir"/ || return 1
-        (cd "$dir" && repo_cvc newpkg --dir . "$GROUP" &&
-            repo_cvc commit -m "$GROUP $version") || return 1
-        ;;
-    resync)
-        (cd "$BOOT/checkouts" && repo_cvc checkout --dir "$dir" "$GROUP") ||
-            return 1
-        cp "$OUT/$GROUP.recipe" "$dir"/ || return 1
-        (cd "$dir" && repo_cvc commit -m "$GROUP $version") || return 1
-        ;;
-    esac
-    (cd "$BOOT/tmp" && repo_cvc cook "$GROUP") || return 1
-    rm -rf "$dir"
+    group_commit_cook "$GROUP" "$OUT/$GROUP.recipe" "$version" "$action"
 }
 
 if ! do_one > "$LOG" 2>&1; then

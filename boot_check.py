@@ -5,8 +5,13 @@
                                        exit 0 ok, 1 FAIL/mismatch/duplicate,
                                        3 no result line yet
   boot_check.py failed-units LOG       "none", "a.service,b.socket" or "unknown"
-  boot_check.py expected MANIFEST      troves in the group: manifest lines + 2
-                                       (the conary trove and group-bootstrap)
+  boot_check.py expected MANIFEST [EXTRA]
+                                       troves in the group: manifest lines + 2
+                                       (the conary trove and group-bootstrap),
+                                       plus EXTRA of another group
+  boot_check.py started LOG UNIT...    exit 0 when the serial log says
+                                       "Started UNIT" for each and the failed
+                                       units are none, else 1
   boot_check.py same-count GOT EXPECTED  `wc -l` output against the count
   boot_check.py lima-yaml IMAGE [plain|full]
                                        the Lima template for a copy of the image
@@ -67,6 +72,23 @@ def failed_units(text):
     return None
 
 
+def not_started(text, units):
+    """Why the serial log does not show that every one of UNITS started and no
+    unit failed: a list of reasons.  Console output is interleaved, so the
+    message is looked for inside a line."""
+    lines = _lines(text)
+    problems = ["no 'Started %s' in the serial log" % unit for unit in units
+                if not any(re.search(r"Started %s(?![\w@:\\-])(?!\.\w)"
+                                     % re.escape(unit), line)
+                           for line in lines)]
+    failed = failed_units(text)
+    if failed is None:
+        problems.append("the selftest printed no failed-units line")
+    elif failed:
+        problems.append("failed units: %s" % ",".join(failed))
+    return problems
+
+
 def expected_troves(manifest):
     """The RPMs of the manifest, plus the conary trove and group-bootstrap."""
     return sum(1 for line in manifest.splitlines() if line.strip()) + 2
@@ -125,8 +147,14 @@ def main(argv):
         if cmd == "failed-units" and len(a) == 1:
             units = failed_units(_read(a[0]))
             print("unknown" if units is None else ",".join(units) or "none")
-        elif cmd == "expected" and len(a) == 1:
-            print(expected_troves(_read(a[0])))
+        elif cmd == "expected" and len(a) in (1, 2) and all(
+                x.isdigit() for x in a[1:]):
+            print(expected_troves(_read(a[0])) + sum(map(int, a[1:])))
+        elif cmd == "started" and len(a) >= 2:
+            problems = not_started(_read(a[0]), a[1:])
+            print("; ".join(problems)
+                  or "started, no failed unit: %s" % " ".join(a[1:]))
+            return 1 if problems else 0
         elif cmd == "same-count" and len(a) == 2:
             return 0 if same_count(a[0], int(a[1])) else 1
         elif cmd == "lima-yaml" and len(a) in (1, 2) and a[1:] in ([], ["plain"], ["full"]):

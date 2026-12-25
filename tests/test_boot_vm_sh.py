@@ -49,8 +49,18 @@ case $1 in
         exit "${STUB_START_RC:-0}"
         ;;
     shell)
-        shift 2
+        if [ "$2" = --workdir ]; then shift 4; else shift 2; fi
         case "$*" in
+            "sudo install -D"*)
+                for a in "$@"; do last=$a; done
+                echo "$last" >> "$STUB_DIR/sent.names"
+                cat > /dev/null
+                ;;
+            "sudo bash /var/tmp/service-check/guest.sh")
+                cat "$STUB_DIR/services.out"
+                [ -z "${STUB_HANG_PHASE:-}" ] || { : > "$STUB_DIR/in-phase"; sleep 3; }
+                exit "${STUB_GUEST_RC:-0}"
+                ;;
             "sudo conary query") for i in $(seq "${STUB_QUERY_LINES:-4}"); do echo "t$i=1"; done ;;
             "systemctl --failed"*) ;;
             "cloud-init"*) echo "status: done" ;;
@@ -128,7 +138,8 @@ def wait_dead(pid):
 def leftovers(env):
     """Anything in WORK that is not a log: clones, vars copies, yaml."""
     keep = ("manifest.tsv", "boot-qemu.log", "boot-lima.log", "boot-lima-shell.log",
-            "boot-lima-list-before.txt", "boot-lima-list-after.txt")
+            "boot-lima-list-before.txt", "boot-lima-list-after.txt",
+            "boot-lima-services.log")
     return sorted(n for n in os.listdir(env["WORK"]) if n not in keep)
 
 
@@ -377,3 +388,135 @@ def test_lima_guest_must_stay_up(env):
 def test_lima_usage_error_never_reaches_limactl(env):
     subprocess.run(["bash", SCRIPT, "lima"], env=env, capture_output=True)
     assert calls(env) == []
+
+
+# --- another group's image ----------------------------------------------------
+
+UNITS = "chronyd.service warrentestd.service"
+CHECKS = ("system-running failed-units active enabled chronyd-user tracking "
+          "chrony-files test-service journal first-boot").split()
+NONE_FAILED = "bootstrap-selftest: failed units: none\r\n"
+
+
+def started(unit):
+    return "[   51.2] systemd[1]: Started %s - a service.\r\n" % unit
+
+
+def extras_file(env, lines=4):
+    path = os.path.join(os.path.dirname(env["WORK"]), "extras.txt")
+    with open(path, "w") as f:
+        f.write("".join("t%d\n" % n for n in range(lines)))
+    return path
+
+
+def guest_output(env, text):
+    with open(os.path.join(env["STUB_DIR"], "services.out"), "w") as f:
+        f.write(text)
+
+
+def all_ok(names=CHECKS):
+    return "".join("CHECK OK %s: detail\n" % n for n in names) + \
+        "PHASE services END\n"
+
+
+@pytest.mark.parametrize("runner", ["qemu", "lima"])
+def test_each_extra_trove_is_expected(env, runner):
+    set_console(env, "BOOTSTRAP-SELFTEST OK troves=8\r\n")
+    r = boot(env, runner, BOOT_EXTRAS=extras_file(env), STUB_QUERY_LINES="8")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "expecting 8 troves" in r.stdout
+    set_console(env, OK4)       # the image without them
+    r = boot(env, runner, BOOT_EXTRAS=extras_file(env))
+    assert r.returncode == 1 and "expected 8" in r.stdout
+
+
+@pytest.mark.parametrize("path", ["missing", "empty"])
+def test_an_extras_file_that_says_nothing_is_refused(env, path):
+    name = extras_file(env, 0) if path == "empty" else "/nonexistent"
+    r = boot(env, "qemu", BOOT_EXTRAS=name)
+    assert r.returncode == 1 and "no extras file" in r.stderr
+
+
+@pytest.mark.parametrize("runner", ["qemu", "lima"])
+@pytest.mark.parametrize("console,code", [
+    (started("chronyd.service") + started("warrentestd.service")
+     + NONE_FAILED, 0),
+    (started("chronyd.service") + NONE_FAILED, 1),
+    (started("chronyd.service") + started("warrentestd.service")
+     + "bootstrap-selftest: failed units: x.service\r\n", 1),
+    (started("chronyd.service") + started("warrentestd.service"), 1),
+])
+def test_started_units_and_no_failed_unit(env, runner, console, code):
+    set_console(env, console + OK4)
+    r = boot(env, runner, BOOT_STARTED=UNITS)
+    assert r.returncode == code, r.stdout + r.stderr
+
+
+def test_failed_units_alone_do_not_fail_without_the_option(env):
+    set_console(env, "bootstrap-selftest: failed units: x.service\r\n" + OK4)
+    assert boot(env, "qemu").returncode == 0
+
+
+def test_lima_service_check(env):
+    guest_output(env, all_ok())
+    r = boot(env, "lima", BOOT_SERVICE_CHECK="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert open(os.path.join(env["STUB_DIR"], "sent.names")).read().split() == [
+        "/var/tmp/service-check/live-updates-guest.sh",
+        "/var/tmp/service-check/guest.sh"]
+    log = os.path.join(env["WORK"], "boot-lima-services.log")
+    assert "PHASE services END" in open(log).read()
+    assert_deleted_exactly(env)
+
+
+def test_no_guest_check_without_the_option(env):
+    assert boot(env, "lima").returncode == 0
+    assert not any("sudo bash" in line or "install -D" in line
+                   for line in calls(env))
+
+
+@pytest.mark.parametrize("output,rc", [
+    ("", 0),
+    (all_ok(CHECKS[:-1]), 0),
+    (all_ok(CHECKS + CHECKS[:1]), 0),
+    (all_ok().replace("OK tracking", "FAIL tracking"), 0),
+    (all_ok().replace("PHASE services END\n", ""), 0),
+    (all_ok(), 255),
+], ids=["nothing", "missing", "twice", "fail", "no-end", "status"])
+def test_lima_service_check_fails_closed(env, output, rc):
+    guest_output(env, output)
+    r = boot(env, "lima", BOOT_SERVICE_CHECK="1", STUB_GUEST_RC=str(rc))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert_deleted_exactly(env)
+
+
+def test_lima_interrupted_service_check_removes_the_instance(env):
+    guest_output(env, all_ok())
+    p = subprocess.Popen(["bash", SCRIPT, "lima", image_of(env)],
+                         env=dict(env, BOOT_SERVICE_CHECK="1",
+                                  STUB_HANG_PHASE="1"),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    for _ in range(100):
+        if os.path.exists(os.path.join(env["STUB_DIR"], "in-phase")):
+            break
+        time.sleep(0.1)
+    os.killpg(p.pid, signal.SIGTERM)
+    assert p.wait(timeout=30) == 143
+    assert_deleted_exactly(env)
+
+
+@pytest.mark.parametrize("runner,value", [("qemu", "1"), ("lima", "yes")])
+def test_service_check_option_is_refused(env, runner, value):
+    r = boot(env, runner, BOOT_SERVICE_CHECK=value)
+    assert r.returncode == 1 and "BOOT_SERVICE_CHECK" in r.stderr
+    assert calls(env) == []
+
+
+def test_the_service_guest_prints_the_checks_the_host_expects():
+    guest = open(os.path.join(HERE, "lib", "service-check-guest.sh")).read()
+    host = open(SCRIPT).read()
+    names = re.findall(r"^ +verdict ([a-z][a-z-]*) ", guest, re.M)
+    assert names == CHECKS
+    assert re.search(r'^SERVICE_CHECKS="(.*)"$', host, re.M).group(1) == \
+        " ".join(CHECKS)

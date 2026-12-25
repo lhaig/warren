@@ -156,8 +156,10 @@ preflight() {
 install_first() {
     local scenario user=created
     ! getent passwd warrentest > /dev/null || user="existed already: its creation is not shown"
+    # an image that holds the packages: its service runs, and goes first
     if installed warren-test-service; then
-        conary erase warren-test-service
+        want "erasing the installed test service failed" \
+            conary erase warren-test-service
     fi
     if installed warren-tag-handlers; then
         scenario="handlers installed before, version 1 alone"

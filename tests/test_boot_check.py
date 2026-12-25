@@ -166,3 +166,40 @@ def test_an_open_control_string_does_not_swallow_later_lines():
     # text before the result still disqualifies the line
     assert bc.decide("\x1b[0mx BOOTSTRAP-SELFTEST OK troves=225\n",
                              225).verdict == "none"
+
+
+@pytest.mark.parametrize("extra, want", [([], "4"), (["4"], "8")])
+def test_cli_expected_with_extra_troves(tmp_path, extra, want):
+    (tmp_path / "m").write_text("a\nb\n")
+    p = subprocess.run([sys.executable, bc.__file__, "expected",
+                        str(tmp_path / "m")] + extra,
+                       capture_output=True, text=True)
+    assert p.returncode == 0 and p.stdout.strip() == want
+
+
+NONE = "bootstrap-selftest: failed units: none\n"
+
+
+@pytest.mark.parametrize("console, started", [
+    ("[ 9.1] systemd[1]: Started chronyd.service - NTP client/server.\r\n", True),
+    ("Started \x1b[0;1;39mchronyd.service\x1b[0m - NTP.\n", True),
+    ("login: [ 9.1] systemd[1]: Started chronyd.service\n", True),
+    ("Started chronyd.service.\n", True),
+    ("Started chronyd.service.d - x\n", False),
+    ("Started chronyd-restricted.service - NTP.\n", False),
+    ("Starting chronyd.service - NTP client/server...\n", False),
+])
+def test_not_started(console, started):
+    assert (not bc.not_started(console + NONE, ["chronyd.service"])) is started
+
+
+@pytest.mark.parametrize("failed, reason", [
+    ("bootstrap-selftest: failed units: a.service\n", "failed units: a.service"),
+    ("", "no failed-units line"),
+])
+def test_started_needs_a_selftest_without_failed_units(tmp_path, failed, reason):
+    log = tmp_path / "log"
+    log.write_text("Started chronyd.service - x\n" + failed)
+    p = subprocess.run([sys.executable, bc.__file__, "started", str(log),
+                        "chronyd.service"], capture_output=True, text=True)
+    assert p.returncode == 1 and reason in p.stdout

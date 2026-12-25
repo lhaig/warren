@@ -23,9 +23,33 @@
 # On success it writes the marker $ROOT.ok (removed first thing on every run);
 # make-image.sh needs it.
 # Log: $BOOT/logs/install-root.log (the install), install-root-checks.log.
+#
+# Another group's root, e.g. the test group (all unset or empty: as above):
+#   ROOT_GROUP      the group installed instead of group-bootstrap
+#   ROOT_CHANGESET  a changeset file of it (absolute), installed instead of
+#                   ROOT_GROUP=LABEL: a dry run of commit-test-group.sh
+#   ROOT_EXTRAS     file of the troves the root holds beyond group-bootstrap's,
+#                   NAME or NAME=label/version per line
+#                   (commit-test-group.sh writes it).  Each adds 1 to the counts
+#                   of checks 1 and 5 and must be installed at that version
+#                   (check 6); check 7 is what the offline install did for the
+#                   service packages.
+#   REPO_LABEL      the group's label
+# With any of the first three set, ROOT must be given (never /build/root) and
+# BOOT defaults to /build/warren-test/bootstrap.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# another group never shares a root or a state directory with group-bootstrap;
+# before lib/repo.sh, which gives BOOT its default
+if [ -n "${ROOT_GROUP:-}${ROOT_CHANGESET:-}${ROOT_EXTRAS:-}" ]; then
+    case ${ROOT:-} in
+    "" | /build/root | /build/root/*)
+        echo "install-root: ROOT_GROUP, ROOT_CHANGESET and ROOT_EXTRAS need a ROOT of their own" >&2
+        exit 2 ;;
+    esac
+    : "${BOOT:=/build/warren-test/bootstrap}"
+fi
 # shellcheck source=lib/repo.sh
 . "$HERE/lib/repo.sh"
 # shellcheck source=lib/root_guard.sh
@@ -49,7 +73,24 @@ ROOT=${ROOT:-/build/root}
 CHECKS=$HERE/root_checks.py
 LOG=$BOOT/logs/install-root.log
 CLOG=$BOOT/logs/install-root-checks.log
-GROUP=group-bootstrap
+GROUP=${ROOT_GROUP:-group-bootstrap}
+TARGET=$GROUP=$REPO_LABEL
+extras=()
+if [ -n "${ROOT_EXTRAS:-}" ]; then
+    [ -s "$ROOT_EXTRAS" ] || { echo "install-root: no extras file $ROOT_EXTRAS" >&2; exit 2; }
+    while read -r spec; do
+        [ -z "$spec" ] || extras+=("$spec")
+    done < "$ROOT_EXTRAS"
+fi
+if [ -n "${ROOT_CHANGESET:-}" ]; then
+    case $ROOT_CHANGESET in
+    /*) [ -s "$ROOT_CHANGESET" ] ;;
+    *) false ;;
+    esac || { echo "install-root: ROOT_CHANGESET must be an absolute path of a changeset file, not '$ROOT_CHANGESET'" >&2; exit 2; }
+    TARGET=$ROOT_CHANGESET
+fi
+# group-bootstrap's root holds the manifest, conary and the group
+troves=$((2 + ${#extras[@]}))
 
 # a failed or interrupted install must not leave a root that looks complete
 root_ok_clear "$ROOT"
@@ -61,10 +102,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 repo_start
 
-echo "install-root: $GROUP=$REPO_LABEL into $ROOT"
+echo "install-root: $TARGET into $ROOT"
 start=$SECONDS
 rc=0
-repo_conary update "$GROUP=$REPO_LABEL" --root "$ROOT" > "$LOG" 2>&1 || rc=$?
+repo_conary update "$TARGET" --root "$ROOT" > "$LOG" 2>&1 || rc=$?
 elapsed=$((SECONDS - start))
 if [ "$rc" -ne 0 ]; then
     tail -40 "$LOG" >&2
@@ -95,7 +136,7 @@ check() {
 # failure fails the check instead of being hidden in a pipe
 c1() {
     repo_conary query --root "$ROOT" > "$BOOT/logs/ir-query.txt" &&
-        python3 "$CHECKS" count "$MANIFEST" 2 < "$BOOT/logs/ir-query.txt"
+        python3 "$CHECKS" count "$MANIFEST" "$troves" < "$BOOT/logs/ir-query.txt"
 }
 # The names of source-built.txt that the root holds as ordinary troves (no :rpm
 # component) have no rpm database entry; this is read from the root, not from a
@@ -128,6 +169,13 @@ shipped_ld_so_conf() {
     [ "${#rpms[@]}" -eq 1 ] && [ -f "${rpms[0]}" ] || return 1
     rpm2cpio "${rpms[0]}" | cpio -i --to-stdout ./etc/ld.so.conf 2> /dev/null
 }
+# --all leaves out a group of a local cook, the one a changeset file holds, and
+# everything below it: name it instead
+verify_what=--all
+[ -z "${ROOT_CHANGESET:-}" ] || verify_what=$GROUP
+# set for another group's root, which must show that something was compared
+verify_nonempty=
+[ ${#extras[@]} -eq 0 ] || verify_nonempty=1
 c3() {
     local vrc=0 ldopt=()
     # /etc/ld.so.conf is explained only for a root with a source-built trove
@@ -140,10 +188,16 @@ c3() {
         ldopt=(--ld-so-conf "$BOOT/logs/ir-ld.so.conf.shipped" "$ROOT/etc/ld.so.conf")
     fi
     # stdout is the list of differences; the warnings go to stderr
-    repo_conary verify --all --root "$ROOT" > "$BOOT/logs/ir-verify.txt" \
+    repo_conary verify "${verify_what:---all}" --root "$ROOT" > "$BOOT/logs/ir-verify.txt" \
         2> "$BOOT/logs/ir-verify.err" || vrc=$?
     echo "conary verify exit status $vrc; output $BOOT/logs/ir-verify.txt, $BOOT/logs/ir-verify.err"
     if [ "$vrc" -ne 0 ]; then return 1; fi
+    # setup's passwd always differs after an install: nothing at all means that
+    # nothing was verified
+    if [ -n "${verify_nonempty:-}" ] && [ ! -s "$BOOT/logs/ir-verify.txt" ]; then
+        echo "conary verify compared nothing" >&2
+        return 1
+    fi
     # the rpm %ghost files: rpm owns them but does not install their content
     rpm --root "$ROOT" -qa --qf '[%{FILEFLAGS:fflags}\t%{FILENAMES}\n]' \
         > "$BOOT/logs/ir-ghosts.txt" &&
@@ -155,13 +209,28 @@ c5() {
     chroot "$ROOT" conary --version > "$BOOT/logs/ir-version.txt" 2>&1 &&
         python3 "$CHECKS" version 2.5.9 < "$BOOT/logs/ir-version.txt" &&
         chroot "$ROOT" conary query > "$BOOT/logs/ir-chroot-query.txt" 2>&1 &&
-        python3 "$CHECKS" count "$MANIFEST" 2 < "$BOOT/logs/ir-chroot-query.txt"
+        python3 "$CHECKS" count "$MANIFEST" "$troves" < "$BOOT/logs/ir-chroot-query.txt"
 }
-check "1 conary query --root lists manifest + 2 troves" c1
+# each extra trove is installed once, at its version where the file gives one
+c6() {
+    local spec bad=0
+    for spec in "${extras[@]}"; do
+        repo_conary query "${spec%%=*}" --full-versions --root "$ROOT" \
+            > "$BOOT/logs/ir-extra.txt" &&
+            python3 "$CHECKS" pinned "$spec" < "$BOOT/logs/ir-extra.txt" || bad=1
+    done
+    return "$bad"
+}
+c7() { python3 "$CHECKS" service-root "$ROOT"; }
+check "1 conary query --root lists manifest + $troves troves" c1
 check "2 rpm -qa NEVRAs equal the manifest" c2
-check "3 conary verify --all: only accepted differences" c3
+check "3 conary verify $verify_what: only accepted differences" c3
 check "4 /etc/passwd and /etc/group" c4
 check "5 chroot conary --version and query" c5
+if [ ${#extras[@]} -gt 0 ]; then
+    check "6 the extra troves at their versions" c6
+    check "7 the service packages in the root" c7
+fi
 rm -f "$BOOT/logs/check.step"
 
 if [ "$failed" -ne 0 ]; then

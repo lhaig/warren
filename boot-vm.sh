@@ -19,6 +19,13 @@
 #   QEMU (qemu-system-aarch64)  QEMU_SHARE (/opt/homebrew/share/qemu)
 #   EDK2_CODE  EDK2_VARS (from QEMU_SHARE)             qemu runner
 #   LIMACTL (limactl)  LIMA_HOME (~/.lima)  LIMA_MODE (full|plain)  lima runner
+# For an image of another group (all unset or empty: as above):
+#   BOOT_EXTRAS        the extras file of commit-test-group.sh: each line is one
+#                      more expected trove
+#   BOOT_STARTED       units that the serial log must show as started, with no
+#                      failed unit in the selftest's line
+#   BOOT_SERVICE_CHECK (0)  1, lima only: run lib/service-check-guest.sh in the
+#                      guest; its output goes to WORK/boot-lima-services.log
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -39,6 +46,8 @@ if [ -z "${EDK2_VARS:-}" ]; then
         EDK2_VARS=$QEMU_SHARE/edk2-arm-vars.fd
 fi
 LIMACTL=${LIMACTL:-limactl}
+# the checks of lib/service-check-guest.sh, in order
+SERVICE_CHECKS="system-running failed-units active enabled chronyd-user tracking chrony-files test-service journal first-boot"
 
 usage() { echo "usage: $0 qemu|lima IMAGE" >&2; exit 2; }
 die() { echo "boot-vm: $*" >&2; exit 1; }
@@ -58,12 +67,36 @@ IMAGE=$(cd "$(dirname "$IMAGE")" && pwd)/$(basename "$IMAGE")
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 
+case ${BOOT_SERVICE_CHECK:-0} in
+0) ;;
+1) [ "$runner" = lima ] || die "BOOT_SERVICE_CHECK needs the lima runner" ;;
+*) die "BOOT_SERVICE_CHECK must be 0 or 1" ;;
+esac
+extra=0
+if [ -n "${BOOT_EXTRAS:-}" ]; then
+    [ -s "$BOOT_EXTRAS" ] || die "no extras file $BOOT_EXTRAS"
+    extra=$(grep -c . "$BOOT_EXTRAS")
+fi
 if [ -n "${EXPECTED:-}" ]; then
     expected=$EXPECTED
 else
-    expected=$("$PY" "$CHECK" expected "$WORK/manifest.tsv")
+    expected=$("$PY" "$CHECK" expected "$WORK/manifest.tsv" "$extra")
 fi
-say "expecting $expected troves (manifest lines + conary + group-bootstrap)"
+if [ "$extra" -eq 0 ]; then
+    say "expecting $expected troves (manifest lines + conary + group-bootstrap)"
+else
+    say "expecting $expected troves (manifest lines + conary + group-bootstrap + $extra of $BOOT_EXTRAS)"
+fi
+
+# check_started LOG: the units of BOOT_STARTED, when set
+check_started() {
+    local msg rc=0
+    [ -n "${BOOT_STARTED:-}" ] || return 0
+    # shellcheck disable=SC2086 # the unit names are words
+    msg=$("$PY" "$CHECK" started "$1" $BOOT_STARTED) || rc=$?
+    say "$msg"
+    return "$rc"
+}
 
 # stop a process: TERM, then KILL after KILL_GRACE seconds
 stop_pid() {
@@ -157,7 +190,7 @@ run_qemu() {
     rc=0
     msg=$("$PY" "$CHECK" check "$log" "$expected") || rc=$?
     [ "$rc" -eq 0 ] || { say "final log check: $msg"; return 1; }
-    return 0
+    check_started "$log"
 }
 
 # --- lima -------------------------------------------------------------------
@@ -206,7 +239,25 @@ run_lima() {
     say "limactl shell conary query | wc -l = $expected"
     # still up: the selftest did not power the guest off
     "$LIMACTL" shell "$name" true || { say "guest not reachable after the selftest"; return 1; }
-    return 0
+    if [ "${BOOT_SERVICE_CHECK:-0}" = 1 ]; then
+        service_check || return 1
+    fi
+    copy_serial "$lima_dir" "$log"
+    check_started "$log"
+}
+
+# the services in the running guest; the guest script reuses the check helpers
+# of the live update one
+service_check() {
+    local services=$WORK/boot-lima-services.log status=0
+    GUEST=/var/tmp/service-check
+    send "$HERE/lib/live-updates-guest.sh" live-updates-guest.sh &&
+        send "$HERE/lib/service-check-guest.sh" guest.sh ||
+        { say "copying the guest scripts failed"; return 1; }
+    guest bash "$GUEST/guest.sh" > "$services" 2>&1 || status=$?
+    cat "$services"
+    # shellcheck disable=SC2086 # the check names are words
+    evaluate "$services" services "$status" $SERVICE_CHECKS
 }
 
 case $runner in

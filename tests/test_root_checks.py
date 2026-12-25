@@ -283,3 +283,20 @@ def test_require_source_built_reports_names_missing_from_the_root(
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     assert rc.main(["require-source-built", "zlib-ng-compat"]) == 1
     assert "zlib-ng-compat is not installed" in capsys.readouterr().err
+
+
+# captured from `conary query NAME --full-versions --root` of an installed root
+CHRONY = "chrony=/localhost@warren:1-test/4.9-1-1\n"
+
+
+@pytest.mark.parametrize("spec,query,ok", [
+    ("chrony=localhost@warren:1-test/4.9-1-1", CHRONY, True),
+    ("chrony", CHRONY, True),
+    ("chrony=localhost@warren:1-test/4.9-2-1", CHRONY, False),
+    ("chrony=localhost@warren:1/4.9-1-1", CHRONY, False),
+    ("chrony", "", False),
+    ("chrony", CHRONY + CHRONY, False),
+    ("chrony", "chrony-devel=/a@b:c/1-1-1\n", False),
+])
+def test_pinned(spec, query, ok):
+    assert (rc.pinned_problem(spec, query) is None) is ok

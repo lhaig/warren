@@ -6,7 +6,8 @@
 # sets HERE, WORK (absolute), PY, LIMACTL and a function say.  lima_setup fixes
 # the instance name and takes over the EXIT, INT and TERM traps: from then on
 # the instance, its yaml and its disk are removed on every exit path, and no
-# other instance is touched.
+# other instance is touched.  guest, send and evaluate talk to it once it runs;
+# send wants GUEST, the directory of the guest.
 
 # APFS clone: instant and no extra space; a plain copy elsewhere
 clone() { cp -c "$1" "$2" 2> /dev/null || cp "$1" "$2"; }
@@ -68,4 +69,33 @@ lima_start() {
         return 1
     }
     say "limactl start returned after $((SECONDS - lima_started_at))s"
+}
+
+# guest CMD...: CMD as root in the VM
+guest() { "$LIMACTL" shell --workdir / "$name" sudo "$@" < /dev/null; }
+# send FILE NAME: copy FILE into the guest as NAME
+send() { "$LIMACTL" shell --workdir / "$name" sudo install -D -m 0644 /dev/stdin "$GUEST/$2" < "$1"; }
+
+# evaluate LOG PHASE STATUS CHECK...: the phase passed only when the guest
+# script exited 0, reached its end and printed OK for exactly these checks
+evaluate() {
+    local log=$1 phase=$2 status=$3 got ok=0
+    shift 3
+    got=$(sed -nE 's/^CHECK (OK|FAIL) ([a-z0-9-]+):.*/\2/p' "$log" | tr '\n' ' ')
+    if [ "${got% }" != "$*" ]; then
+        say "FAIL $phase: checks run were '${got% }', not '$*'"
+        ok=1
+    fi
+    if grep -q '^CHECK FAIL ' "$log"; then
+        ok=1
+    fi
+    if ! grep -qx "PHASE $phase END" "$log"; then
+        say "FAIL $phase: the guest script did not reach its end"
+        ok=1
+    fi
+    if [ "$status" -ne 0 ]; then
+        say "FAIL $phase: limactl shell exit $status"
+        ok=1
+    fi
+    return "$ok"
 }

@@ -137,7 +137,8 @@ def read_json(path):
 
 
 def run(workdir, scenarios, packages=PACKAGES, groups=GROUPS, recipes=(),
-        binaries=(), tags_from=(), tagged=(), unsigned_rpms=False):
+        binaries=(), tags_from=(), tagged=(), unsigned_rpms=False,
+        rendered=()):
     """Run ``scenarios`` ({name: steps}); returns {"skip": reason} or
     {"root": bool, "scenarios": {name: [step results]},
     "skipped": {name: reason}}.
@@ -151,13 +152,15 @@ def run(workdir, scenarios, packages=PACKAGES, groups=GROUPS, recipes=(),
     directory like those of ``recipes``.
     ``binaries`` are more programs every root holds.  ``unsigned_rpms`` lets
     a capsule of an rpm that the test built itself be installed: rpm then asks
-    for its digests only, not for a signature."""
+    for its digests only, not for a signature.  ``rendered`` are whole recipe
+    texts as (file name, version, text), cooked after the packages: the result's
+    "rendered" maps each file name to None or to why the cook failed."""
     workdir = os.path.realpath(str(workdir))
     with open(os.path.join(workdir, "scenarios.json"), "w") as f:
         json.dump(dict(scenarios=scenarios, packages=packages, groups=groups,
                        recipes=recipes, binaries=binaries,
                        tags_from=tags_from, tagged=tagged,
-                       unsigned_rpms=unsigned_rpms), f)
+                       unsigned_rpms=unsigned_rpms, rendered=rendered), f)
     os.mkdir(os.path.join(workdir, "tmp"))
     env = dict(os.environ, HOME=workdir, TMPDIR=os.path.join(workdir, "tmp"))
     p = subprocess.run([sys.executable, os.path.abspath(__file__), workdir],
@@ -302,6 +305,20 @@ class Scratch:
             with open(os.path.join(copy, filename), "a") as f:
                 f.write(added)
         self.cook_file(path, version or own.group(1))
+
+    def cook_rendered(self, rendered):
+        errors = {}
+        for filename, version, text in rendered:
+            path = os.path.join(self.workdir, filename)
+            with open(path, "w") as f:
+                f.write(text)
+            try:
+                self.cook_file(path, version)
+            except Exception as e:
+                errors[filename] = "%s: %s" % (type(e).__name__, e)
+            else:
+                errors[filename] = None
+        return errors
 
     def cook_entry(self, recipe):
         self.cook_recipe(recipe["dir"], recipe.get("version"),
@@ -651,7 +668,8 @@ def main(workdir):
             scratch.cook_entry(recipe)
         scratch.cook_all(config["packages"], config["groups"])
         cook_tagged(scratch, config)
-        result = {"root": os.getuid() == 0, "scenarios": {}, "skipped": {}}
+        result = {"root": os.getuid() == 0, "scenarios": {}, "skipped": {},
+                  "rendered": scratch.cook_rendered(config["rendered"])}
         for name, steps in config["scenarios"].items():
             root = Root(scratch, name, config["binaries"])
             done = []

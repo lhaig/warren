@@ -3518,3 +3518,240 @@ No handler exists for either yet. Of the rpms in `work/rpms`, the scriptlets of
 `netcat` and `p11-kit-trust` use alternatives and those of `bash` write
 `/etc/shells`. All three are capsules, so their rpm scriptlets do the work: a
 handler is needed only when one of them is built from source.
+
+## Boot proof of the service packages (group-warren-test)
+
+`group-warren-test` on `localhost@warren:1-test` is `group-bootstrap` plus
+every package of `services.txt`, each pinned to the full version that
+`conary rq NAME=LABEL` (without `--all-versions`) prints. Same settings as
+`group-bootstrap`: `depCheck` and `checkPathConflicts` on, `autoResolve` off.
+`service_group.py` generates it, `commit-test-group.sh` commits it (version
+`test_<digest of the recipe>`, skip when nothing changed). `group-bootstrap`
+and `group_state.py` are unchanged; the commit and cook steps of
+`commit-group.sh` moved to `lib/group_commit.sh`, which both scripts use.
+
+"Latest" is Conary's order, not the name: on 2026-12-25 the latest
+`group-bootstrap` was `fc45_1af4f4bbd959` (built 2026-12-22, equal to the
+digest of the current manifest), not `fc45_42195567b960` (2026-12-18).
+
+Its root has its own state directory, root, image and host copy:
+`/build/warren-test/{bootstrap,root,image.raw}` and `work/test-image/`.
+
+### Commands
+
+From the `conary` checkout (the root install is the only step that changes
+with a dry run):
+
+    devenv/run env DRY_RUN=1 bash /distro/commit-test-group.sh /distro/work     # 5 s, commits nothing
+    devenv/run bash /distro/commit-test-group.sh /distro/work                   # the commit
+    DEVENV_ROOT=1 devenv/run env ROOT_GROUP=group-warren-test \
+        REPO_LABEL=localhost@warren:1-test REPO_MODE=hosted \
+        ROOT=/build/warren-test/root BOOT=/build/warren-test/bootstrap \
+        ROOT_EXTRAS=/distro/work/group-warren-test/extras.txt \
+        bash /distro/install-root.sh /distro/work --force                       # 67 s
+    DEVENV_ROOT=1 devenv/run env REQUIRE_ROOT_OK=1 OUT_DIR=/distro/work/test-image \
+        bash /distro/make-image.sh /build/warren-test/root /build/warren-test/image.raw   # 48 s
+
+For the dry run add `ROOT_CHANGESET=/build/warren-test/dry/group-warren-test.ccs`
+to the install. From the `warren` checkout, on the Mac:
+
+    export BOOT_EXTRAS=$PWD/work/group-warren-test/extras.txt
+    export BOOT_STARTED="chronyd.service warrentestd.service"
+    ./boot-vm.sh qemu work/test-image/image.raw                        # 16 s
+    BOOT_SERVICE_CHECK=1 ./boot-vm.sh lima work/test-image/image.raw   # 12 s
+    ./live-updates.sh work/test-image/image.raw                        # about 3 min
+    ./live-updates.sh work/image.raw                                   # about 3 min
+
+The host disk needs about 5 GiB for the second host image.
+
+### Results with the dry run group (2026-12-25)
+
+Nothing was committed; the version lists of the seven labels are unchanged.
+The dry run differs from the committed group in this: the group trove is a
+local cook (`group-warren-test=...//local@local:COOK/test_263bd269384f-1-0.1`),
+the members are the same. `conary verify --all` leaves a local cook and
+everything below it out (it printed nothing at all), so with `ROOT_CHANGESET`
+check 3 verifies the group by name. `--all` over the committed group has not
+run yet; check 3 fails when nothing is compared.
+
+The dependency check looks into these troves: the same recipe without
+`group-bootstrap` fails to cook with `Group group-warren-test has unresolved
+dependencies` (`chrony:config: trove: tzdata:rpm`, the sonames of
+`chrony:runtime`, the programs of the handlers).
+
+Root: 229 troves (manifest 223 + 6). The offline install is one `conary
+update` in 8 jobs; `redhat-systemd-presets-common:rpm` is in job 2, chrony, the
+handlers and the test service are in job 6. `conary verify` shows no
+difference for the four added troves: their accepted list is empty. In a root
+without `/proc` `/etc/chrony.keys` stays `0640 root:root` and no directory of a
+service exists:
+
+    --- 6 the extra troves at their versions
+    installed: group-warren-test=/localhost@warren:1-test//local@local:COOK/test_263bd269384f-1-0.1
+    installed: warren-tag-handlers=/localhost@warren:1-test/1.0-2-1
+    installed: warren-test-service=/localhost@warren:1-test/6-1-1
+    installed: chrony=/localhost@warren:1-test/4.9-1-1
+    check ok: 6 the extra troves at their versions
+    --- 7 the service packages in the root
+    user and group chrony created
+    user and group warrentest created
+    /var/lib/warren/units: chrony-wait.service chronyd-restricted.service chronyd.service warrentestd.service
+    chronyd.service enabled: multi-user.target.wants
+    warrentestd.service enabled: multi-user.target.wants
+    chrony-wait.service not enabled
+    chronyd-restricted.service not enabled
+    systemd-timesyncd.service not enabled
+    /etc/chrony.keys 640 uid 0 gid 0
+    /var/lib/chrony absent: left to the boot
+    /var/log/chrony absent: left to the boot
+    /var/lib/warrentest absent: left to the boot
+    check ok: 7 the service packages in the root
+
+QEMU: `BOOTSTRAP-SELFTEST OK troves=229`, `failed units: none`, both services
+`Started` in the serial log. Lima: the same count, and the service check below.
+The directories of chrony and the test service were made at the first boot
+(their birth times are after `uptime -s`), and `/etc/chrony.keys` got its group
+then; in the running guest `conary verify chrony` lists that group. The empty
+`machine-id` is not a first boot for systemd (`ConditionFirstBoot=yes` unmet),
+each service started once and no preset ran; `/var/lib/warren/units` still
+holds the four units it held in the root.
+
+### Output of the service check (Lima)
+
+    $ timeout 600 systemctl is-system-running --wait
+    running
+    (exit 0)
+    CHECK OK system-running: running
+    $ systemctl --failed --no-legend --plain
+    (exit 0)
+    CHECK OK failed-units: none expected
+    $ systemctl is-active chronyd.service
+    active
+    (exit 0)
+    $ systemctl is-active warrentestd.service
+    active
+    (exit 0)
+    CHECK OK active: chronyd.service=active warrentestd.service=active
+    $ systemctl is-enabled chronyd.service
+    enabled
+    (exit 0)
+    $ systemctl is-enabled warrentestd.service
+    enabled
+    (exit 0)
+    $ systemctl is-enabled chronyd-restricted.service
+    disabled
+    (exit 1)
+    $ systemctl is-enabled chrony-wait.service
+    disabled
+    (exit 1)
+    $ systemctl is-enabled systemd-timesyncd.service
+    disabled
+    (exit 1)
+    CHECK OK enabled: chronyd.service=enabled warrentestd.service=enabled chronyd-restricted.service=disabled chrony-wait.service=disabled systemd-timesyncd.service=disabled
+    $ grep -E \^\(Name\|Uid\|Gid\): /proc/520/status
+    Name:	chronyd
+    Uid:	994	994	994	994
+    Gid:	994	994	994	994
+    (exit 0)
+    CHECK OK chronyd-user: MainPID 520, effective uid 994
+    $ chronyc tracking
+    Reference ID    : 00000000 ()
+    Stratum         : 0
+    Ref time (UTC)  : Thu Jan 01 00:00:00 1970
+    System time     : 0.000000000 seconds fast of NTP time
+    Last offset     : +0.000000000 seconds
+    RMS offset      : 0.000000000 seconds
+    Frequency       : 0.000 ppm slow
+    Residual freq   : +0.000 ppm
+    Skew            : 0.000 ppm
+    Root delay      : 1.000000000 seconds
+    Root dispersion : 1.000000000 seconds
+    Update interval : 0.0 seconds
+    Leap status     : Not synchronised
+    (exit 0)
+    CHECK OK tracking: chronyc answers; a time server need not be reachable
+    $ stat -c %n\ %a\ %U:%G\ born\ %w /var/lib/chrony /var/log/chrony /etc/chrony.keys
+    /var/lib/chrony 750 chrony:chrony born 2026-12-25 01:03:22.222040168 +0100
+    /var/log/chrony 750 chrony:chrony born 2026-12-25 01:03:22.222092251 +0100
+    /etc/chrony.keys 640 root:chrony born 2026-12-25 01:02:15.000000000 +0100
+    (exit 0)
+    $ uptime -s
+    2026-12-25 01:03:18
+    (exit 0)
+    $ conary verify chrony
+    Update  chrony (/localhost@warren:1-test/4.9-1-1 -> /localhost@warren:1-test//local@local:LOCAL/4.9-1-1)
+    Update  chrony:config (/localhost@warren:1-test/4.9-1-1 -> /localhost@warren:1-test//local@local:LOCAL/4.9-1-1)
+       Mod -rw-r-----    1 root     root            0 2026-12-24 23:44:42 UTC /etc/chrony.keys
+      --->                          chrony
+    (exit 0)
+    CHECK OK chrony-files: directories 750 chrony:chrony, keys 640 root:chrony
+    $ getent passwd warrentest
+    warrentest:x:993:993:Warren test service:/var/lib/warrentest:/usr/sbin/nologin
+    (exit 0)
+    $ stat -c %n\ %a\ %U:%G\ born\ %w /var/lib/warrentest /var/lib/warrentest/status
+    /var/lib/warrentest 750 warrentest:warrentest born 2026-12-25 01:03:22.231786210 +0100
+    /var/lib/warrentest/status 644 warrentest:warrentest born 2026-12-25 01:03:22.461171335 +0100
+    (exit 0)
+    $ cat /var/lib/warrentest/status
+    program=6
+    config=2
+    greeting=hello
+    (exit 0)
+    CHECK OK test-service: user, state directory, status of the program
+    $ journalctl -b --no-pager -o short-monotonic -u systemd-sysusers -u systemd-tmpfiles-setup -u chronyd -u warrentestd
+    [    1.288178] fedora systemd[1]: Starting systemd-tmpfiles-setup.service - Create System Files and Directories...
+    [    1.292856] fedora systemd-tmpfiles[196]: /usr/lib/tmpfiles.d/systemd.conf:36: Duplicate line for path "/var/lib/systemd", ignoring.
+    [    1.293005] fedora systemd-tmpfiles[196]: /usr/lib/tmpfiles.d/var.conf:14: Duplicate line for path "/var/log", ignoring.
+    [    1.294274] fedora systemd[1]: Finished systemd-tmpfiles-setup.service - Create System Files and Directories.
+    [    2.345582] fedora systemd[1]: systemd-tmpfiles-setup.service: Deactivated successfully.
+    [    2.345623] fedora systemd[1]: Stopped systemd-tmpfiles-setup.service - Create System Files and Directories.
+    [    3.648091] fedora systemd[1]: Starting systemd-sysusers.service - Create System Users...
+    [    3.701170] fedora systemd[1]: Finished systemd-sysusers.service - Create System Users.
+    [    3.752912] fedora systemd[1]: Starting systemd-tmpfiles-setup.service - Create System Files and Directories...
+    [    3.811037] fedora systemd[1]: Finished systemd-tmpfiles-setup.service - Create System Files and Directories.
+    [    4.007040] fedora systemd[1]: Starting chronyd.service - NTP client/server...
+    [    4.030373] fedora systemd[1]: Started warrentestd.service - Warren test service.
+    [    4.030967] fedora chronyd[520]: chronyd version 4.9 starting (+CMDMON +REFCLOCK +RTC +PRIVDROP +SCFILTER +SIGND -NTS -SECHASH +IPV6 +DEBUG)
+    [    4.031911] fedora chronyd[520]: Using leap second list /usr/share/zoneinfo/leap-seconds.list
+    [    4.032062] fedora chronyd[520]: Loaded seccomp filter (level 2)
+    [    4.033805] fedora systemd[1]: Started chronyd.service - NTP client/server.
+    (exit 0)
+    CHECK OK journal: no error from sysusers, tmpfiles and the two services
+    $ cat /var/lib/warren/units
+    warrentestd.service
+    chrony-wait.service
+    chronyd-restricted.service
+    chronyd.service
+    (exit 0)
+    $ sh -c find\ /etc/systemd/system\ -type\ l\ -path\ \"\*.wants/\*\"\ \|\ sort
+    ... 43 links: the 35 of the installed root, unchanged, plus 8 of make-image.sh (networkd, the selftest) and Lima
+    (exit 0)
+    $ grep -Ei first\ boot\|preset\|machine\ id
+    first-boot-complete.target - First Boot Complete skipped, unmet condition check ConditionFirstBoot=yes
+    (exit 0)
+    CHECK OK first-boot: chronyd.service: 1 start, 0 stop; warrentestd.service: 1 start, 0 stop;
+    PHASE services END
+
+While the VM runs, Lima forwards the guest's UDP port 323 (chronyd's command
+port on the loopback address) to the same port of the Mac's loopback address.
+
+### Live updates on both images
+
+On the test image, which holds the packages already (version 6 runs and is
+erased first), all 14 checks passed; on `work/image.raw` they passed too. From
+the test image:
+
+    CHECK OK preflight: conary, systemd-sysusers, preset, dependencies not tested, both packages are installed
+    CHECK OK install: handlers installed before, version 1 alone; user existed already: its creation is not shown
+    CHECK OK start: started by hand, the program wrote its status
+    CHECK OK update-unit-and-config: MainPID 1605 -> 1737, 1 reload, 1 stop, 1 start
+    CHECK OK config-merge:  revision=2   greeting=edited-locally
+    CHECK OK update-program: MainPID 1737 -> 1895, 1 reload, 1 stop, 1 start
+    CHECK OK failed-start: reported in 10 of 10 rounds
+    CHECK OK opted-out: MainPID 4693 kept, 1 reload, unit revision 6 loaded
+    CHECK OK formats: captured list-units, show, template stop and oneshot
+    CHECK OK after-reboot: MainPID 515, program 6
+    CHECK OK remove-running: stopped with its files on disk; user and state stay; edited /etc/warrentestd.conf gone
+    CHECK OK reinstall: handlers installed before, version 1 alone: enabled, not started; user existed already
+    CHECK OK stays-stopped: unit changed while stopped: still inactive, 1 reload
+    CHECK OK remove-handlers: MainPID 1361 kept, still enabled

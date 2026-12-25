@@ -369,3 +369,27 @@ def test_a_version_that_is_not_on_the_label_is_refused(tmp_path):
     p, _ = make_changesets(w, tmp_path, rq)
     assert p.returncode == 1
     assert "no warren-test-service 6 on" in p.stderr
+
+
+@pytest.mark.parametrize("erase_rc,failed", [(0, False), (1, True)])
+def test_a_failed_erase_of_the_installed_service_fails_the_install(erase_rc,
+                                                                  failed):
+    """An image that holds the packages: its test service is erased first."""
+    script = r'''
+. "$1"
+installed() { true; }
+getent() { true; }
+conary() { [ "$1" = erase ] && return $ERASE_RC; return 0; }
+job() { job_rc=0 starts=0; }
+version_of() { echo 1; }
+stat() { echo "750 warrentest:warrentest"; }
+enabled() { echo enabled; }
+active() { echo inactive; }
+install_first
+'''
+    r = subprocess.run(["bash", "-c", script, "bash", GUEST],
+                       env=dict(os.environ, ERASE_RC=str(erase_rc)),
+                       capture_output=True, text=True, timeout=30)
+    assert r.stdout.startswith("CHECK %s install:"
+                               % ("FAIL" if failed else "OK")), r.stdout
+    assert ("erasing the installed test service failed" in r.stdout) is failed
