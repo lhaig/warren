@@ -3562,17 +3562,27 @@ to the install. From the `warren` checkout, on the Mac:
     ./live-updates.sh work/test-image/image.raw                        # about 3 min
     ./live-updates.sh work/image.raw                                   # about 3 min
 
-The host disk needs about 5 GiB for the second host image.
+The host disk needs about 5 GiB for the second host image (the copy is not
+sparse there); delete it after use.
+
+### Results with the committed group (2026-12-25)
+
+`group-warren-test=/localhost@warren:1-test/test_263bd269384f-1-1`; a second run
+of `commit-test-group.sh` prints `skip`. The group and its source are the only
+new entries in the lists of the seven labels. All seven root checks pass, with
+`conary verify --all`: 25253 differences accepted, 0 unexplained. QEMU and Lima
+boot with 229 troves and no failed unit, the service check passes 10 of 10 and
+`live-updates.sh` 14 of 14 on this image.
 
 ### Results with the dry run group (2026-12-25)
 
 Nothing was committed; the version lists of the seven labels are unchanged.
-The dry run differs from the committed group in this: the group trove is a
+The same steps with the committed group are under "Results with the committed
+group". The dry run differs from the committed group in this: the group trove is a
 local cook (`group-warren-test=...//local@local:COOK/test_263bd269384f-1-0.1`),
 the members are the same. `conary verify --all` leaves a local cook and
 everything below it out (it printed nothing at all), so with `ROOT_CHANGESET`
-check 3 verifies the group by name. `--all` over the committed group has not
-run yet; check 3 fails when nothing is compared.
+check 3 verifies the group by name. Check 3 fails when nothing is compared.
 
 The dependency check looks into these troves: the same recipe without
 `group-bootstrap` fails to cook with `Group group-warren-test has unresolved
