@@ -17,6 +17,7 @@ import hashlib
 import os
 import shutil
 import stat
+import subprocess
 
 import pytest
 
@@ -168,6 +169,22 @@ def test_the_features_and_the_hardening_are_checked(calls):
     for part in ("chronyd", "chronyc", "DYN", "NOW", "PIE", "exit 1"):
         assert part in check
     assert one_run(calls, "check-branch-protection.sh %(destdir)s")
+
+
+@pytest.mark.parametrize("features,passes", [
+    (FEATURES, True),
+    (FEATURES.replace("+SCFILTER", "-SCFILTER"), False),
+    (FEATURES.replace("+PRIVDROP", "-PRIVDROP"), False),
+], ids=["all", "no-system-call-filter", "no-privilege-drop"])
+def test_a_build_without_a_feature_stops_the_cook(
+        calls, tmp_path, features, passes):
+    """The recipe's own command, on programs that print this version line."""
+    for name in ("chronyd", "chronyc"):
+        (tmp_path / name).write_text("#!/bin/sh\necho '%s'\n" % features)
+        (tmp_path / name).chmod(0o755)
+    done = subprocess.run(["sh", "-c", one_run(calls, "./chronyd -v")],
+                          cwd=tmp_path, capture_output=True, text=True)
+    assert (done.returncode == 0) == passes, done.stdout + done.stderr
 
 
 def test_the_tests_run_with_the_seed_and_their_counts_are_checked(calls):

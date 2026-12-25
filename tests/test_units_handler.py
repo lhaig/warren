@@ -260,6 +260,9 @@ SCENARIOS = {
         write("/etc/systemd/system-preset/10-admin.preset",
               "disable en.service\nenable plain.service\n"),
         up("app=1")] + state("en.service", "plain.service"),
+    # a full copy of the unit in /etc, there before the package
+    "admin_copy": BASE + [write(ETC + "en.service", unit(rev=9)), up("app=1")]
+    + state("en.service") + [LINKS],
     "rename": BASE + [up("app=1"), systemctl("enable", "off.service"),
                       up("app=5"), LINKS, read(KNOWN)]
     + state("moved.service"),
@@ -316,6 +319,8 @@ SCENARIOS = {
     "fail_stop": LIVE + [fails("stop"), up("-app"), read(LOG), LINKS],
     "fail_preset": BASE + STUB + [fails("preset")] + changes("app=1"),
     "fail_reload": LIVE + [fails("daemon-reload")] + changes("app=2"),
+    "fail_list": LIVE + [fails("list-units")] + changes("app=2"),
+    "fail_show": LIVE + [fails("show")] + changes("app=2"),
     "stale": LIVE + [write(PENDING, "1\n/usr/bin/true\n")]
     + changes("app=2"),
     "states": LIVE + [service("en.service", state="activating"),
@@ -442,6 +447,13 @@ def test_the_administrators_preset_file_wins(results):
     steps = ok(Steps(results, "admin_preset"))
     assert steps.enabled("en.service") == ["disabled"]
     assert steps.enabled("plain.service") == ["enabled"]
+
+
+def test_a_new_unit_the_administrator_has_a_copy_of_is_enabled(results):
+    steps = ok(Steps(results, "admin_copy"))
+    assert steps.enabled("en.service") == ["enabled"]
+    # the link leads to the copy, not to the package's file
+    assert wants("en.service") <= steps.links()[0]
 
 
 def test_updates_leave_the_administrators_choice(results):
@@ -661,6 +673,20 @@ def test_a_failed_reload_fails_the_handler_and_services_restart(results):
     assert failures(updated) == [TAGS + "30-units failed"]
     assert "30-units: daemon-reload failed" in output(updated)
     assert restarted(log(steps.stats[0])) == [["en.service", "t@x.service"]]
+
+
+@pytest.mark.parametrize("scenario,message", [
+    ("fail_list", "cannot list the running services: nothing is restarted"),
+    ("fail_show", "cannot examine en.service: not restarted"),
+], ids=["list-units", "show"])
+def test_a_service_that_cannot_be_looked_at_fails_the_handler(
+        results, scenario, message):
+    steps = Steps(results, scenario)
+    updated = steps.jobs[-1]
+    assert failures(updated) == [TAGS + "30-units failed"]
+    assert "30-units: " + message in output(updated)
+    assert restarted(log(steps.stats[0])) == []
+    assert steps.stats[0][PENDING] is None
 
 
 def test_a_stale_list_does_not_stop_the_next_restart(results):

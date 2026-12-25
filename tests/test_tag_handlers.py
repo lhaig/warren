@@ -52,6 +52,10 @@ BAD = {
     SYSUSERS + "bad.conf": "this is not a line\n",
     SYSUSERS + "good.conf": "u warrengood -\n",
 }
+BAD_TMPFILES = {
+    TMPFILES + "bad.conf": "this is not a line\n",
+    TMPFILES + "good.conf": "d /var/lib/warrengood 0700 root root -\n",
+}
 # file: the tags it must have
 EXACT = {
     SYSUSERS + "exact.conf": ["sysusers"],
@@ -69,6 +73,7 @@ EXACT = {
 }
 TAGGED = [("svc", "1", package(SVC)), ("base", "1", package(BASE)),
           ("bad", "1", package(BAD)),
+          ("badtmp", "1", package(BAD_TMPFILES)),
           ("exact", "1", package({p: "# nothing\n" for p in EXACT}))]
 
 
@@ -144,6 +149,7 @@ SCENARIOS = {
         handler("20-tmpfiles", TMPFILES + "deleted.conf"),
         look("/etc/passwd", "/var/lib/other", HOME + "-boot"),
         up("-svc"), look("/etc/passwd", HOME)],
+    "bad_tmpfiles": PROC + [up("badtmp=1"), look("/var/lib/warrengood")],
     "new_handler": PROC + [up("base=1"), NEW_HANDLER, look(HOME)],
     "existing": [["proc"]] + SEED + [
         ["write", "/etc/passwd", "root:x:0:0::/root:/usr/bin/bash\n"
@@ -281,6 +287,14 @@ def test_malformed_sysusers_file_is_named(results):
     assert failures(installed) == [TAGS + "10-sysusers failed"]
     # the other file of the same call still counts
     assert "warrengood" in names(state["stat"]["/etc/passwd"])
+
+
+def test_malformed_tmpfiles_file_is_named(results):
+    installed, state = steps_of(results, "bad_tmpfiles")
+    assert "bad.conf:1" in output(installed)
+    assert failures(installed) == [TAGS + "20-tmpfiles failed"]
+    # the other file of the same call still counts
+    assert mode_and_owner(state["stat"]["/var/lib/warrengood"]) == (0o700, 0, 0)
 
 
 @pytest.mark.parametrize("scenario", ["mask", "mask_devnull"])

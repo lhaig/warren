@@ -133,13 +133,15 @@ EXTRAS = ["group-warren-test",
 
 
 def service_tree(root, enabled=("chronyd.service", "warrentestd.service"),
-                 known=UNITS):
-    """What the offline install of the service packages leaves."""
+                 known=UNITS, missing=None):
+    """What the offline install of the service packages leaves.  missing: the
+    file, passwd or group, that has no chrony."""
     (root / "etc").mkdir()
     names = ("root", "sshd", "systemd-x", "chrony", "warrentest")
     for name, line in (("passwd", "%s:x:1:1::/:/bin/sh\n"),
                        ("group", "%s:x:1:\n")):
-        (root / "etc" / name).write_text("".join(line % n for n in names))
+        (root / "etc" / name).write_text("".join(
+            line % n for n in names if (name, n) != (missing, "chrony")))
     (root / "etc" / "chrony.keys").write_text("")
     (root / "var" / "lib" / "warren").mkdir(parents=True)
     (root / "var" / "lib" / "warren" / "units").write_text(
@@ -196,8 +198,12 @@ def test_group_root_passes_all_checks(tmp_path, changeset):
      "7 the service packages"),
     ({"tree": lambda r: service_tree(r, known=UNITS[1:])},
      "7 the service packages"),
+    ({"tree": lambda r: service_tree(r, missing="passwd")},
+     "7 the service packages"),
+    ({"tree": lambda r: service_tree(r, missing="group")},
+     "7 the service packages"),
 ], ids=["count", "version", "nothing-verified", "difference", "restricted-on",
-        "chronyd-off", "known-list"])
+        "chronyd-off", "known-list", "no-user", "no-group"])
 def test_group_root_check_fails(tmp_path, kwargs, failed):
     p, _, marker = run_group(tmp_path, **kwargs)
     assert p.returncode == 1, p.stdout + p.stderr
