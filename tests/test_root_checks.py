@@ -286,14 +286,14 @@ def test_require_source_built_reports_names_missing_from_the_root(
 
 
 # captured from `conary query NAME --full-versions --root` of an installed root
-CHRONY = "chrony=/localhost@warren:1-test/4.9-1-1\n"
+CHRONY = "chrony=/repo.warrenlinux.org@warren:1-test/4.9-1-1\n"
 
 
 @pytest.mark.parametrize("spec,query,ok", [
-    ("chrony=localhost@warren:1-test/4.9-1-1", CHRONY, True),
+    ("chrony=repo.warrenlinux.org@warren:1-test/4.9-1-1", CHRONY, True),
     ("chrony", CHRONY, True),
-    ("chrony=localhost@warren:1-test/4.9-2-1", CHRONY, False),
-    ("chrony=localhost@warren:1/4.9-1-1", CHRONY, False),
+    ("chrony=repo.warrenlinux.org@warren:1-test/4.9-2-1", CHRONY, False),
+    ("chrony=repo.warrenlinux.org@warren:1/4.9-1-1", CHRONY, False),
     ("chrony", "", False),
     ("chrony", CHRONY + CHRONY, False),
     ("chrony", "chrony-devel=/a@b:c/1-1-1\n", False),

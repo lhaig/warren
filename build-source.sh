@@ -31,7 +31,7 @@
 #
 # Build requirements: capsules on localhost@bootstrap:fc45 and
 # localhost@bootstrap:fc45-devel (commit-devel.sh), and conary and conary-policy
-# on localhost@warren:tools (commit-tools.sh, which run-proof.sh runs before
+# on repo.warrenlinux.org@warren:tools (commit-tools.sh, which run-proof.sh runs before
 # this script).  Without them the script stops and says so.
 # rMake's start-up and checks are $RMAKE_SRC/extra/rmake-host.sh, shared with
 # rMake's end-to-end driver.
@@ -45,8 +45,8 @@
 # toolchain-stage2.txt (NAME [runtime|devel] per line, build order, '#'
 # comments; a list that is absent or has no name builds nothing) and commits
 # each to a Warren label instead of localhost@bootstrap:fc45:
-#   STAGE=1  localhost@warren:1-stage1  ILP: tools 1-stage1 fc45 fc45-devel
-#   STAGE=2  localhost@warren:1 (runtime) or localhost@warren:1-devel (a name
+#   STAGE=1  repo.warrenlinux.org@warren:1-stage1  ILP: tools 1-stage1 fc45 fc45-devel
+#   STAGE=2  repo.warrenlinux.org@warren:1 (runtime) or repo.warrenlinux.org@warren:1-devel (a name
 #            declared devel); ILP: tools 1-stage1 fc45 fc45-devel
 # A listed name without recipes/NAME/NAME.recipe, or with a capsule recipe,
 # stops the script before anything starts.  Before `rmake commit` the job's
@@ -67,9 +67,9 @@
 #
 # Service stages (STAGE=test or STAGE=release): the same flow builds the
 # packages of services.txt (NAME [release|test] per line, build order):
-#   STAGE=test     every one, to localhost@warren:1-test
+#   STAGE=test     every one, to repo.warrenlinux.org@warren:1-test
 #                  ILP: tools 1-test 1 1-devel fc45 fc45-devel
-#   STAGE=release  those not marked test, to localhost@warren:1
+#   STAGE=release  those not marked test, to repo.warrenlinux.org@warren:1
 #                  ILP: tools 1 1-devel fc45 fc45-devel
 # A package is changed when any file of recipes/NAME differs from its :source
 # (commit-source.sh dir-state), not the recipe alone.  The build root is checked
@@ -136,10 +136,12 @@ REPO_URL=${REPO_URL:-https://host.docker.internal:8443/conary/}
 REPO_CA=${REPO_CA:-$DISTRO/work/repo-vm/ca.crt}
 REPO_PWFILE=${REPO_PWFILE:-$DISTRO/work/repo-vm/admin-password}
 REPO_ARCH=aarch64
-LABEL=localhost@bootstrap:fc45
-DEVEL_LABEL=localhost@bootstrap:fc45-devel
-TOOLS_LABEL=localhost@warren:tools
-TEST_LABEL=localhost@warren:1-test
+# shellcheck source=repository.conf
+. "$HERE/repository.conf"
+LABEL=$CAPSULE_HOST@bootstrap:fc45
+DEVEL_LABEL=$CAPSULE_HOST@bootstrap:fc45-devel
+TOOLS_LABEL=$WARREN_HOST@warren:tools
+TEST_LABEL=$WARREN_HOST@warren:1-test
 BUILD_TIMEOUT=${RMAKE_BUILD_TIMEOUT:-1800}
 RMAKE_NODE_LOG=${RMAKE_NODE_LOG:-/var/log/rmake/rmake-node.log}
 ILP="$TOOLS_LABEL $LABEL $DEVEL_LABEL"
@@ -194,7 +196,7 @@ root_checked=
 [ "$STAGE" != 2 ] && [ -z "$STAGE1_REBUILD" ] && [ -z "$service_stage" ] || root_checked=1
 root_args=(--allow libxcrypt)
 [ -z "$service_stage" ] ||
-    root_args+=(--require-label localhost@warren:1 --require-label localhost@warren:1-devel)
+    root_args+=(--require-label "$WARREN_HOST@warren:1" --require-label "$WARREN_HOST@warren:1-devel")
 # how a package is compared with its label's :source
 state_of=recipe-state
 [ -z "$service_stage" ] || state_of=dir-state
@@ -463,8 +465,8 @@ for name in "${names[@]}"; do
             python3 "$HERE/source_state.py" installing-blocks "$SCRATCH/job.info" | sed 's/^/source: job installing: /'
     else
         # the troves of the chroot, by label: where the build requirements came from
-        sed -n 's|^ *[A-Za-z0-9_.+-]*\(:[a-z]*\)\{0,1\}=\(localhost@[A-Za-z0-9._-]*:[A-Za-z0-9._-]*\)/.*|\2|p' "$SCRATCH/poll.out" |
-            sort | uniq -c | sed 's/^ */source: buildreqs from /; s/ \(localhost@\)/ \1/'
+        sed -n 's|^ *[A-Za-z0-9_.+-]*\(:[a-z]*\)\{0,1\}=\([A-Za-z0-9.-]*@[A-Za-z0-9._-]*:[A-Za-z0-9._-]*\)/.*|\2|p' "$SCRATCH/poll.out" |
+            sort | uniq -c | sed 's/^ */source: buildreqs from /; s/ \([^ ]*@\)/ \1/'
     fi
     rm -f "$SCRATCH/job.ccs"
     grep -q 'Creating chroot' "$RMAKE_NODE_LOG" || die "the job was Built but no chroot was created"

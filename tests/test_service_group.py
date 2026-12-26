@@ -17,7 +17,7 @@ from script_stub import HERE, run_copy, script_copy
 
 SERVICES = ("# comment\nwarren-tag-handlers\nwarren-test-service test\n"
             "chrony\n")
-TEST = "localhost@warren:1-test"
+TEST = "repo.warrenlinux.org@warren:1-test"
 BASE = "group-bootstrap"
 # `conary rq NAME=LABEL --full-versions` of the hosted repository
 RQ = {
@@ -67,7 +67,7 @@ def test_pins_recipe_and_version(tmp_path):
     "",
     "chrony was not found on path %s\n" % TEST,
     "chrony=/%s/4.9-1-1\nchrony=/%s/4.9-2-1\n" % (TEST, TEST),
-    "chrony=/localhost@warren:1/4.9-1-1\n",
+    "chrony=/repo.warrenlinux.org@warren:1/4.9-1-1\n",
     "chrony=/%s/4.9-1\n" % TEST,
     "chrony=4.9-1-1\n",
 ], ids=["nothing", "message", "two", "label", "source-version", "short"])
@@ -114,7 +114,7 @@ repo_conary() {
     _log repo_conary "$@"
     case "$*" in
     "rq --labels") cat "$BOOT/stub-labels.txt" ;;
-    "rq group-warren-test=localhost@warren:1-test --troves --full-versions")
+    "rq group-warren-test=repo.warrenlinux.org@warren:1-test --troves --full-versions")
         cat "$BOOT/stub-group-troves.txt" ;;
     "rq "*" --full-versions") cat "$BOOT/stub-rq/${2%%=*}" ;;
     *) return 99 ;;

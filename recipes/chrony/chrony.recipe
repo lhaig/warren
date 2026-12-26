@@ -69,7 +69,7 @@ class Chrony(CPackageRecipe):
     }
 
     # Build requirements by package name, as the stage-2 recipes name them: the
-    # toolchain of localhost@warren:1 by component, C++ only for clknetsim.
+    # toolchain of repo.warrenlinux.org@warren:1 by component, C++ only for clknetsim.
     # libcap-devel and libseccomp-devel are capsules on
     # localhost@bootstrap:fc45-devel.  warren-tag-handlers tags the service
     # files.

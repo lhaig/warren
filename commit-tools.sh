@@ -1,5 +1,5 @@
 #!/bin/bash
-# Commit conary and conary-policy to the Warren tools label, localhost@warren:tools,
+# Commit conary and conary-policy to the Warren tools label, repo.warrenlinux.org@warren:tools,
 # which the rMake chroot of the source stage cooks against (build-source.sh).
 #
 # Usage (in the container, not as root: Conary does not cook as root):
@@ -7,7 +7,7 @@
 #
 # REPO_MODE=local (the default) prints a skip: the source stage builds nothing
 # there.  Hosted mode:
-#   1. conary: commit-conary.sh with the label pinned to localhost@warren:tools
+#   1. conary: commit-conary.sh with the label pinned to repo.warrenlinux.org@warren:tools
 #      (its trees go to WORKDIR/tools/conary)
 #   2. conary-policy: <Makefile VERSION>_git<12 hex digits of HEAD> of the
 #      checkout at $POLICY_SRC, a git archive of its policy/ directory, the recipe
@@ -30,7 +30,9 @@ fi
 WORK=$(cd "$1" && pwd)
 
 # REPO_HOST is derived from the label when lib/repo.sh is sourced
-export REPO_LABEL=localhost@warren:tools
+# shellcheck source=repository.conf
+. "$HERE/repository.conf"
+export REPO_LABEL=$WARREN_HOST@warren:tools
 export BOOT=${BOOT:-/build/bootstrap}/tools
 mkdir -p "$BOOT" "$WORK/tools"
 # shellcheck source=lib/repo.sh

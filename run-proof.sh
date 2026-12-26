@@ -35,7 +35,7 @@
 # password is never on a command line.
 #
 # The source stage first commits conary and conary-policy to the label
-# localhost@warren:tools (commit-tools.sh; nothing when they are current), which
+# repo.warrenlinux.org@warren:tools (commit-tools.sh; nothing when they are current), which
 # the rMake chroot cooks against.  Then it builds zlib-ng-compat from source
 # with rMake (build-source.sh)
 # and commits it to the hosted repository, so that group-bootstrap carries the

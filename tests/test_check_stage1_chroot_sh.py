@@ -7,7 +7,7 @@ import pytest
 
 from script_stub import HERE, run_copy, script_copy, stub_tools
 
-S1 = "localhost@warren:1-stage1"
+S1 = "repo.warrenlinux.org@warren:1-stage1"
 CLEAN = ("gcc=%s/16.2.0-1-1\nglibc=%s/2.44-1-1\n"
          "filesystem=localhost@bootstrap:fc45/3.18-1-1\n" % (S1, S1))
 

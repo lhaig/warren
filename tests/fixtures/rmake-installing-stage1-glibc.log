@@ -1,6 +1,6 @@
 [2026-12-22 04:27:34] installing 1 of 5:
-    conary-policy=localhost@warren:tools/1.4_git8a9e69cc80e9-1-1
-    conary-policy:lib=localhost@warren:tools/1.4_git8a9e69cc80e9-1-1
+    conary-policy=repo.warrenlinux.org@warren:tools/1.4_git8a9e69cc80e9-1-1
+    conary-policy:lib=repo.warrenlinux.org@warren:tools/1.4_git8a9e69cc80e9-1-1
 [2026-12-22 04:27:35] installing 2 of 5:
     coreutils-common=localhost@bootstrap:fc45/9.11-1-1
     coreutils-common:rpm=localhost@bootstrap:fc45/9.11-1-1
@@ -28,8 +28,8 @@
     alternatives:rpm=localhost@bootstrap:fc45/1.33-1-1[is: aarch64]
     audit-libs:rpm=localhost@bootstrap:fc45/4.2.2-1-1[is: aarch64]
     bash:rpm=localhost@bootstrap:fc45/5.3.15-1-1[is: aarch64]
-    binutils:lib=localhost@warren:1-stage1/2.47-1-1[is: aarch64]
-    binutils:runtime=localhost@warren:1-stage1/2.47-1-1[is: aarch64]
+    binutils:lib=repo.warrenlinux.org@warren:1-stage1/2.47-1-1[is: aarch64]
+    binutils:runtime=repo.warrenlinux.org@warren:1-stage1/2.47-1-1[is: aarch64]
     bzip2-libs:rpm=localhost@bootstrap:fc45/1.0.8-1-1[is: aarch64]
     ca-certificates:rpm=localhost@bootstrap:fc45/2026.2.94_v10.0.405-1-1
     coreutils:rpm=localhost@bootstrap:fc45/9.11-1-1[is: aarch64]
@@ -56,7 +56,7 @@
     glibc-devel:rpm=localhost@bootstrap:fc45-devel/2.44-2-1[is: aarch64]
     glibc-minimal-langpack:rpm=localhost@bootstrap:fc45/2.44-2-1
     glibc:rpm=localhost@bootstrap:fc45/2.44-2-1[is: aarch64]
-    gmp:lib=localhost@warren:1-stage1/6.3.0-2-1[is: aarch64]
+    gmp:lib=repo.warrenlinux.org@warren:1-stage1/6.3.0-2-1[is: aarch64]
     gnupg2-dirmngr:rpm=localhost@bootstrap:fc45/2.4.9-1-1[is: aarch64]
     gnupg2-gpg-agent:rpm=localhost@bootstrap:fc45/2.4.9-1-1[is: aarch64]
     gnupg2-gpgconf:rpm=localhost@bootstrap:fc45/2.4.9-1-1[is: aarch64]
@@ -68,7 +68,7 @@
     gzip:rpm=localhost@bootstrap:fc45/1.14-1-1[is: aarch64]
     ima-evm-utils-libs:rpm=localhost@bootstrap:fc45/1.7-1-1[is: aarch64]
     json-c:rpm=localhost@bootstrap:fc45/0.18-1-1[is: aarch64]
-    kernel-headers:devel=localhost@warren:1-stage1/7.3.3-1-1
+    kernel-headers:devel=repo.warrenlinux.org@warren:1-stage1/7.3.3-1-1
     kernel-headers:rpm=localhost@bootstrap:fc45-devel/7.3.3-1-1
     keyutils-libs:rpm=localhost@bootstrap:fc45/1.6.3-1-1[is: aarch64]
     krb5-libs:rpm=localhost@bootstrap:fc45/1.22.3-1-1[is: aarch64]
@@ -95,7 +95,7 @@
     libgpg-error:rpm=localhost@bootstrap:fc45/1.61-1-1[is: aarch64]
     libidn2:rpm=localhost@bootstrap:fc45/2.3.8-1-1[is: aarch64]
     libksba:rpm=localhost@bootstrap:fc45/1.8.0-1-1[is: aarch64]
-    libmpc:lib=localhost@warren:1-stage1/1.4.1-1-1[is: aarch64]
+    libmpc:lib=repo.warrenlinux.org@warren:1-stage1/1.4.1-1-1[is: aarch64]
     libnghttp2:rpm=localhost@bootstrap:fc45/1.69.0-1-1[is: aarch64]
     libnghttp3:rpm=localhost@bootstrap:fc45/1.19.0-1-1[is: aarch64]
     libpkgconf:rpm=localhost@bootstrap:fc45/2.5.1-1-1[is: aarch64]
@@ -121,7 +121,7 @@
     lz4-libs:rpm=localhost@bootstrap:fc45/1.10.0-1-1[is: aarch64]
     make:rpm=localhost@bootstrap:fc45-devel/4.4.1-1-1[is: aarch64]
     mpdecimal:rpm=localhost@bootstrap:fc45/4.0.1-1-1[is: aarch64]
-    mpfr:lib=localhost@warren:1-stage1/4.2.2-1-1[is: aarch64]
+    mpfr:lib=repo.warrenlinux.org@warren:1-stage1/4.2.2-1-1[is: aarch64]
     ncurses-libs:rpm=localhost@bootstrap:fc45/6.6-1-1[is: aarch64]
     nettle:rpm=localhost@bootstrap:fc45/4.0-1-1[is: aarch64]
     ngtcp2-crypto-ossl:rpm=localhost@bootstrap:fc45/1.22.1-1-1[is: aarch64]
@@ -162,7 +162,7 @@
     alternatives=localhost@bootstrap:fc45/1.33-1-1[is: aarch64]
     audit-libs=localhost@bootstrap:fc45/4.2.2-1-1[is: aarch64]
     bash=localhost@bootstrap:fc45/5.3.15-1-1[is: aarch64]
-    binutils=localhost@warren:1-stage1/2.47-1-1[is: aarch64]
+    binutils=repo.warrenlinux.org@warren:1-stage1/2.47-1-1[is: aarch64]
     bzip2-libs=localhost@bootstrap:fc45/1.0.8-1-1[is: aarch64]
     ca-certificates=localhost@bootstrap:fc45/2026.2.94_v10.0.405-1-1
     coreutils=localhost@bootstrap:fc45/9.11-1-1[is: aarch64]
@@ -189,7 +189,7 @@
     glibc-common=localhost@bootstrap:fc45/2.44-2-1[is: aarch64]
     glibc-devel=localhost@bootstrap:fc45-devel/2.44-2-1[is: aarch64]
     glibc-minimal-langpack=localhost@bootstrap:fc45/2.44-2-1
-    gmp=localhost@warren:1-stage1/6.3.0-2-1[is: aarch64]
+    gmp=repo.warrenlinux.org@warren:1-stage1/6.3.0-2-1[is: aarch64]
     gnupg2=localhost@bootstrap:fc45/2.4.9-1-1[is: aarch64]
     gnupg2-dirmngr=localhost@bootstrap:fc45/2.4.9-1-1[is: aarch64]
     gnupg2-gpg-agent=localhost@bootstrap:fc45/2.4.9-1-1[is: aarch64]
@@ -202,7 +202,7 @@
     ima-evm-utils-libs=localhost@bootstrap:fc45/1.7-1-1[is: aarch64]
     json-c=localhost@bootstrap:fc45/0.18-1-1[is: aarch64]
     kernel-headers=localhost@bootstrap:fc45-devel/7.3.3-1-1
-    kernel-headers=localhost@warren:1-stage1/7.3.3-1-1
+    kernel-headers=repo.warrenlinux.org@warren:1-stage1/7.3.3-1-1
     keyutils-libs=localhost@bootstrap:fc45/1.6.3-1-1[is: aarch64]
     krb5-libs=localhost@bootstrap:fc45/1.22.3-1-1[is: aarch64]
     libacl=localhost@bootstrap:fc45/2.4.0-1-1[is: aarch64]
@@ -228,7 +228,7 @@
     libgpg-error=localhost@bootstrap:fc45/1.61-1-1[is: aarch64]
     libidn2=localhost@bootstrap:fc45/2.3.8-1-1[is: aarch64]
     libksba=localhost@bootstrap:fc45/1.8.0-1-1[is: aarch64]
-    libmpc=localhost@warren:1-stage1/1.4.1-1-1[is: aarch64]
+    libmpc=repo.warrenlinux.org@warren:1-stage1/1.4.1-1-1[is: aarch64]
     libnghttp2=localhost@bootstrap:fc45/1.69.0-1-1[is: aarch64]
     libnghttp3=localhost@bootstrap:fc45/1.19.0-1-1[is: aarch64]
     libpkgconf=localhost@bootstrap:fc45/2.5.1-1-1[is: aarch64]
@@ -254,7 +254,7 @@
     lz4-libs=localhost@bootstrap:fc45/1.10.0-1-1[is: aarch64]
     make=localhost@bootstrap:fc45-devel/4.4.1-1-1[is: aarch64]
     mpdecimal=localhost@bootstrap:fc45/4.0.1-1-1[is: aarch64]
-    mpfr=localhost@warren:1-stage1/4.2.2-1-1[is: aarch64]
+    mpfr=repo.warrenlinux.org@warren:1-stage1/4.2.2-1-1[is: aarch64]
     ncurses-libs=localhost@bootstrap:fc45/6.6-1-1[is: aarch64]
     nettle=localhost@bootstrap:fc45/4.0-1-1[is: aarch64]
     ngtcp2=localhost@bootstrap:fc45/1.22.1-1-1[is: aarch64]
@@ -292,16 +292,16 @@
     xz-libs=localhost@bootstrap:fc45/5.8.3-1-1[is: aarch64]
     zlib-ng-compat=localhost@bootstrap:fc45/2.3.3-3-1[is: aarch64]
 [2026-12-22 04:27:42] installing 5 of 5:
-    bison=localhost@warren:1-stage1/3.8.2-1-1[is: aarch64]
-    bison:data=localhost@warren:1-stage1/3.8.2-1-1[is: aarch64]
-    bison:runtime=localhost@warren:1-stage1/3.8.2-1-1[is: aarch64]
-    conary=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:config=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:data=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:doc=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:lib=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:python=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:runtime=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:supdoc=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    m4=localhost@warren:1-stage1/1.4.21-1-1[is: aarch64]
-    m4:runtime=localhost@warren:1-stage1/1.4.21-1-1[is: aarch64]
+    bison=repo.warrenlinux.org@warren:1-stage1/3.8.2-1-1[is: aarch64]
+    bison:data=repo.warrenlinux.org@warren:1-stage1/3.8.2-1-1[is: aarch64]
+    bison:runtime=repo.warrenlinux.org@warren:1-stage1/3.8.2-1-1[is: aarch64]
+    conary=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:config=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:data=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:doc=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:lib=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:python=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:runtime=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:supdoc=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    m4=repo.warrenlinux.org@warren:1-stage1/1.4.21-1-1[is: aarch64]
+    m4:runtime=repo.warrenlinux.org@warren:1-stage1/1.4.21-1-1[is: aarch64]

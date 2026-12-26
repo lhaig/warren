@@ -48,8 +48,10 @@ log() { echo "commit-devel: $*" >&2; }
 [ $# -eq 1 ] || { echo "usage: $0 WORKDIR" >&2; exit 2; }
 mkdir -p "$1"
 WORK=$(cd "$1" && pwd)
-export REPO_LABEL=localhost@bootstrap:fc45-devel
-RUNTIME_LABEL=localhost@bootstrap:fc45
+# shellcheck source=repository.conf
+. "$HERE/repository.conf"
+export REPO_LABEL=$CAPSULE_HOST@bootstrap:fc45-devel
+RUNTIME_LABEL=$CAPSULE_HOST@bootstrap:fc45
 MANIFEST=$HERE/devel/manifest-devel.tsv
 # shellcheck source=lib/repo.sh
 . "$HERE/lib/repo.sh"

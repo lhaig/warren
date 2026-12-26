@@ -349,7 +349,7 @@ def test_build_requirements(name):
             "sed", "tar", "xz", "gzip", "diffutils"}
     assert need <= set(reqs), sorted(need - set(reqs))
     # the libraries of the same stage come from the source troves of
-    # localhost@warren:1-stage1 (components), never from a capsule name: a
+    # repo.warrenlinux.org@warren:1-stage1 (components), never from a capsule name: a
     # bare gmp or mpfr would resolve to the fc45 capsule
     stage = {r for r in reqs if ":" in r}
     assert stage == set(PINNED[name][3])
@@ -925,8 +925,8 @@ def test_gcc_stops_when_a_toolchain_capsule_is_in_the_chroot():
     assert "exit 1" in step
 
 
-S1 = "/localhost@warren:1-stage1/16.2.0-1-1"
-STAGE1_CHROOT = {"glibc:lib": "/localhost@warren:1-stage1/2.44-1-1",
+S1 = "/repo.warrenlinux.org@warren:1-stage1/16.2.0-1-1"
+STAGE1_CHROOT = {"glibc:lib": "/repo.warrenlinux.org@warren:1-stage1/2.44-1-1",
                  "gcc:runtime": S1}
 
 
@@ -938,8 +938,8 @@ STAGE1_CHROOT = {"glibc:lib": "/localhost@warren:1-stage1/2.44-1-1",
     ({"libstdc++-devel": "/localhost@bootstrap:fc45-devel/16.2.1-1-1"},
      "16.2.0", False),
     ({"gcc:runtime": None}, "16.2.0", False),
-    ({"gcc:runtime": "/localhost@warren:1/16.2.0-1-1"}, "16.2.0", False),
-    ({"gcc:runtime": "/localhost@warren:1-stage1/16.2.1-1-1"}, "16.2.0", False),
+    ({"gcc:runtime": "/repo.warrenlinux.org@warren:1/16.2.0-1-1"}, "16.2.0", False),
+    ({"gcc:runtime": "/repo.warrenlinux.org@warren:1-stage1/16.2.1-1-1"}, "16.2.0", False),
     ({}, "16.2.1", False),
 ], ids=["stage1", "gcc-capsule", "cpp-capsule", "g++-capsule",
         "libstdc++-devel-capsule", "no-gcc", "other-label", "other-version",

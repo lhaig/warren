@@ -324,8 +324,8 @@ repo_conary() {
 
 
 def rq_lines(build=1):
-    lines = ["warren-tag-handlers=/localhost@warren:1-test/1.0-1-1"]
-    lines += ["warren-test-service=/localhost@warren:1-test/%d-%d-1"
+    lines = ["warren-tag-handlers=/repo.warrenlinux.org@warren:1-test/1.0-1-1"]
+    lines += ["warren-test-service=/repo.warrenlinux.org@warren:1-test/%d-%d-1"
               % (n, build) for n in range(1, 7)]
     return "".join(line + "\n" for line in lines)
 
@@ -355,7 +355,7 @@ def test_changesets_by_full_version_and_again_only_when_it_changed(tmp_path):
         "%s %s" % pair for pair in zip(FILES, rq_lines().split())]
     p, made = make_changesets(w, tmp_path, rq_lines())
     assert p.returncode == 0 and made == []
-    newer = "warren-test-service=/localhost@warren:1-test/2-2-1"
+    newer = "warren-test-service=/repo.warrenlinux.org@warren:1-test/2-2-1"
     p, made = make_changesets(w, tmp_path, rq_lines() + newer + "\n")
     assert p.returncode == 0 and made == [newer]
     # the scratch directory with the rc file is gone

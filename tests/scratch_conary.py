@@ -34,7 +34,7 @@ What is cooked is data too: see ``run``.
 
 For a script that runs cvc and conary itself,
 "scratch_conary.py --command REPODIR cvc|conary ARGS..." is that program
-against an in-process repository "localhost" kept in REPODIR (created by the
+against an in-process repository with Warren's host name kept in REPODIR (created by the
 first call, reopened by the next ones); it reads the caller's configuration.
 
 Conary skips handlers for a root other than "/" unless the uid is 0.  Without
@@ -695,7 +695,12 @@ def command(repodir, program, *args):
     from conary import conaryclient
     from conary.cmds import conarycmd, cvccmd
 
-    netrepos = open_repository(os.path.realpath(repodir), "localhost")
+    # beside the tests in the checkout; a test runs this file from there
+    sys.path.insert(0, os.path.dirname(os.path.dirname(
+        os.path.realpath(__file__))))
+    import repository
+    netrepos = open_repository(os.path.realpath(repodir),
+                               repository.WARREN_HOST)
     conaryclient.ConaryClient.createRepos = (
         lambda self, db, cfg, *args, **kwargs: shim_client(netrepos, cfg))
     run_main = {"cvc": cvccmd.main, "conary": conarycmd.main}[program]

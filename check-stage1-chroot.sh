@@ -1,6 +1,6 @@
 #!/bin/bash
 # Check the stage-1 gcc in a root that holds no Fedora toolchain: install gcc
-# from localhost@warren:1-stage1 into an empty root with conary update, refuse
+# from repo.warrenlinux.org@warren:1-stage1 into an empty root with conary update, refuse
 # the root if a toolchain capsule is in it, then compile and run a C and a C++
 # program in it.
 #
@@ -11,7 +11,7 @@
 # changeset of a dry run (build-source.sh, KEEP_DRY_CHANGESET), so that the
 # packaged gcc can be checked before it is committed.
 #
-# The install label path is localhost@warren:1-stage1 then
+# The install label path is repo.warrenlinux.org@warren:1-stage1 then
 # localhost@bootstrap:fc45: no tools and no fc45-devel, so no capsule compiler
 # can be picked.  fc45 capsules that are not toolchain (filesystem and what it
 # needs) are allowed; the deny set is that of docs/build-roots.md
@@ -41,8 +41,10 @@ for a in "$@"; do
 done
 [ "$(id -u)" -eq 0 ] || { echo "check-stage1-chroot: run as root (devenv/run --root)" >&2; exit 2; }
 ROOT=${ROOT:-/build/stage1-chroot}
-STAGE1=localhost@warren:1-stage1
-FC45=localhost@bootstrap:fc45
+# shellcheck source=repository.conf
+. "$HERE/repository.conf"
+STAGE1=$WARREN_HOST@warren:1-stage1
+FC45=$CAPSULE_HOST@bootstrap:fc45
 
 # a scratch state directory of its own, removed at exit: never the caller's
 # BOOT, which holds another run's state

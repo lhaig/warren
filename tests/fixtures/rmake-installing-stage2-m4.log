@@ -1,6 +1,6 @@
 [2026-12-22 09:59:40] installing 1 of 6:
-    conary-policy=localhost@warren:tools/1.4_git8a9e69cc80e9-1-1
-    conary-policy:lib=localhost@warren:tools/1.4_git8a9e69cc80e9-1-1
+    conary-policy=repo.warrenlinux.org@warren:tools/1.4_git8a9e69cc80e9-1-1
+    conary-policy:lib=repo.warrenlinux.org@warren:tools/1.4_git8a9e69cc80e9-1-1
 [2026-12-22 09:59:40] installing 2 of 6:
     coreutils-common=localhost@bootstrap:fc45/9.11-1-1
     coreutils-common:rpm=localhost@bootstrap:fc45/9.11-1-1
@@ -23,24 +23,24 @@
     tzdata=localhost@bootstrap:fc45/2026f-1-1
     tzdata:rpm=localhost@bootstrap:fc45/2026f-1-1
 [2026-12-22 09:59:41] installing 3 of 6:
-    gcc:data=localhost@warren:1-stage1/16.2.0-1-1[is: aarch64]
-    gcc:devel=localhost@warren:1-stage1/16.2.0-1-1[is: aarch64]
-    gcc:devellib=localhost@warren:1-stage1/16.2.0-1-1[is: aarch64]
-    gcc:lib=localhost@warren:1-stage1/16.2.0-1-1[is: aarch64]
-    glibc:config=localhost@warren:1-stage1/2.44-1-1[is: aarch64]
-    glibc:data=localhost@warren:1-stage1/2.44-1-1[is: aarch64]
-    glibc:devel=localhost@warren:1-stage1/2.44-1-1[is: aarch64]
-    glibc:devellib=localhost@warren:1-stage1/2.44-1-1[is: aarch64]
-    glibc:lib=localhost@warren:1-stage1/2.44-1-1[is: aarch64]
-    gmp=localhost@warren:1-stage1/6.3.0-2-1[is: aarch64]
-    gmp:lib=localhost@warren:1-stage1/6.3.0-2-1[is: aarch64]
-    kernel-headers=localhost@warren:1-stage1/7.3.3-1-1
-    kernel-headers:devel=localhost@warren:1-stage1/7.3.3-1-1
-    mpfr=localhost@warren:1-stage1/4.2.2-1-1[is: aarch64]
-    mpfr:lib=localhost@warren:1-stage1/4.2.2-1-1[is: aarch64]
+    gcc:data=repo.warrenlinux.org@warren:1-stage1/16.2.0-1-1[is: aarch64]
+    gcc:devel=repo.warrenlinux.org@warren:1-stage1/16.2.0-1-1[is: aarch64]
+    gcc:devellib=repo.warrenlinux.org@warren:1-stage1/16.2.0-1-1[is: aarch64]
+    gcc:lib=repo.warrenlinux.org@warren:1-stage1/16.2.0-1-1[is: aarch64]
+    glibc:config=repo.warrenlinux.org@warren:1-stage1/2.44-1-1[is: aarch64]
+    glibc:data=repo.warrenlinux.org@warren:1-stage1/2.44-1-1[is: aarch64]
+    glibc:devel=repo.warrenlinux.org@warren:1-stage1/2.44-1-1[is: aarch64]
+    glibc:devellib=repo.warrenlinux.org@warren:1-stage1/2.44-1-1[is: aarch64]
+    glibc:lib=repo.warrenlinux.org@warren:1-stage1/2.44-1-1[is: aarch64]
+    gmp=repo.warrenlinux.org@warren:1-stage1/6.3.0-2-1[is: aarch64]
+    gmp:lib=repo.warrenlinux.org@warren:1-stage1/6.3.0-2-1[is: aarch64]
+    kernel-headers=repo.warrenlinux.org@warren:1-stage1/7.3.3-1-1
+    kernel-headers:devel=repo.warrenlinux.org@warren:1-stage1/7.3.3-1-1
+    mpfr=repo.warrenlinux.org@warren:1-stage1/4.2.2-1-1[is: aarch64]
+    mpfr:lib=repo.warrenlinux.org@warren:1-stage1/4.2.2-1-1[is: aarch64]
 [2026-12-22 09:59:42] installing 4 of 6:
-    libmpc=localhost@warren:1-stage1/1.4.1-1-1[is: aarch64]
-    libmpc:lib=localhost@warren:1-stage1/1.4.1-1-1[is: aarch64]
+    libmpc=repo.warrenlinux.org@warren:1-stage1/1.4.1-1-1[is: aarch64]
+    libmpc:lib=repo.warrenlinux.org@warren:1-stage1/1.4.1-1-1[is: aarch64]
     zlib-ng-compat=localhost@bootstrap:fc45/2.3.3-3-1[is: aarch64]
     zlib-ng-compat:lib=localhost@bootstrap:fc45/2.3.3-3-1[is: aarch64]
 [2026-12-22 09:59:43] installing 5 of 6:
@@ -263,18 +263,18 @@
     xz-libs:rpm=localhost@bootstrap:fc45/5.8.3-1-1[is: aarch64]
     xz:rpm=localhost@bootstrap:fc45/5.8.3-1-1[is: aarch64]
 [2026-12-22 09:59:50] installing 6 of 6:
-    binutils=localhost@warren:1-stage1/2.47-1-1[is: aarch64]
-    binutils:lib=localhost@warren:1-stage1/2.47-1-1[is: aarch64]
-    binutils:runtime=localhost@warren:1-stage1/2.47-1-1[is: aarch64]
-    conary=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:config=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:data=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:doc=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:lib=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:python=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:runtime=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:supdoc=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    gcc=localhost@warren:1-stage1/16.2.0-1-1[is: aarch64]
-    gcc:runtime=localhost@warren:1-stage1/16.2.0-1-1[is: aarch64]
-    glibc=localhost@warren:1-stage1/2.44-1-1[is: aarch64]
-    glibc:runtime=localhost@warren:1-stage1/2.44-1-1[is: aarch64]
+    binutils=repo.warrenlinux.org@warren:1-stage1/2.47-1-1[is: aarch64]
+    binutils:lib=repo.warrenlinux.org@warren:1-stage1/2.47-1-1[is: aarch64]
+    binutils:runtime=repo.warrenlinux.org@warren:1-stage1/2.47-1-1[is: aarch64]
+    conary=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:config=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:data=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:doc=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:lib=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:python=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:runtime=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:supdoc=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    gcc=repo.warrenlinux.org@warren:1-stage1/16.2.0-1-1[is: aarch64]
+    gcc:runtime=repo.warrenlinux.org@warren:1-stage1/16.2.0-1-1[is: aarch64]
+    glibc=repo.warrenlinux.org@warren:1-stage1/2.44-1-1[is: aarch64]
+    glibc:runtime=repo.warrenlinux.org@warren:1-stage1/2.44-1-1[is: aarch64]

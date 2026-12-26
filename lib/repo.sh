@@ -31,7 +31,10 @@
 
 : "${BOOT:=/build/bootstrap}"
 : "${REPO_PORT:=17710}"
-: "${REPO_LABEL:=localhost@bootstrap:fc45}"
+# WARREN_HOST and CAPSULE_HOST
+# shellcheck source=repository.conf
+. "$(dirname "${BASH_SOURCE[0]}")/../repository.conf"
+: "${REPO_LABEL:=$CAPSULE_HOST@bootstrap:fc45}"
 : "${REPO_ARCH:=aarch64}"
 : "${SRC:=/src}"
 : "${POLICY:=${CONARY_POLICY_PATH:-/policy}}"
@@ -133,6 +136,15 @@ siteConfigPath    $BOOT/etc/site
 defaultMacros     $SRC/config/macros
 RC
     [ -z "$trusted" ] || echo "$trusted" >> "$BOOT/conaryrc"
+    # the VM serves both hosts; the local server only REPO_LABEL's
+    if [ "$REPO_MODE" = hosted ]; then
+        local host
+        for host in "$WARREN_HOST" "$CAPSULE_HOST"; do
+            [ "$host" != "$REPO_HOST" ] || continue
+            printf '%s\n' "repositoryMap     $host $repo_map" \
+                "user              $host $REPO_USER $pw" >> "$BOOT/conaryrc"
+        done
+    fi
     chmod 600 "$BOOT/conaryrc" "$BOOT/serverrc"
     mkdir -p "$BOOT/home"
     ln -sfn ../conaryrc "$BOOT/home/.conaryrc"

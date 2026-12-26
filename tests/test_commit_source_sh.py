@@ -18,7 +18,7 @@ HERE = os.path.dirname(TESTS)
 # repo_conary rq NAME:source answers from $HAVE_SOURCE; repo_cvc newpkg and
 # checkout make the directory the script works in
 STUB_REPO = r'''
-REPO_LABEL=localhost@warren:1-stage1
+REPO_LABEL=repo.warrenlinux.org@warren:1-stage1
 repo_conary() {
     _log repo_conary "$@"
     case $1 in rq) [ -n "$HAVE_SOURCE" ] && echo "tcl:source=1-1" ;; esac
@@ -84,7 +84,7 @@ def test_a_package_on_the_label_keeps_tracked_files_and_adds_new_ones(tmp_path):
 
 # ---- the real service recipes, committed with real cvc ----
 
-TEST_LABEL = "localhost@warren:1-test"
+TEST_LABEL = "repo.warrenlinux.org@warren:1-test"
 # lib/repo.sh as it is, with cvc and conary on the in-process repository
 SCRATCH_REPO = r'''
 repo_probe() { :; }

@@ -1,10 +1,10 @@
 # Packages rebuilt by the stage-1 toolchain (stage 2), built by
 # `STAGE=2 build-source.sh WORKDIR`, in build order.  One `NAME [runtime|devel]`
 # per line, recipes/NAME/NAME.recipe must exist; '#' starts a comment.
-# runtime (the default) goes to localhost@warren:1, devel (build-only) to
-# localhost@warren:1-devel.  A package on a label cannot be taken
+# runtime (the default) goes to repo.warrenlinux.org@warren:1, devel (build-only) to
+# repo.warrenlinux.org@warren:1-devel.  A package on a label cannot be taken
 # back.  tcl, expect, dejagnu and bison are build tools and stay on
-# localhost@warren:1-stage1.
+# repo.warrenlinux.org@warren:1-stage1.
 #
 kernel-headers devel
 m4 devel

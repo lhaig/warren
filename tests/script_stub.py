@@ -2,8 +2,8 @@
 
 The scripts source lib/repo.sh from their own directory, so a test runs a byte
 copy in a scratch directory whose lib/repo.sh only records calls to
-$BOOT/calls.log.  capsule_state.py is symlinked from the real tree;
-lib/group_commit.sh is symlinked too;
+$BOOT/calls.log.  capsule_state.py, lib/group_commit.sh, repository.conf and
+repository.py are symlinked from the real tree;
 capsule_epochs.py is a stub that logs its call and prints $BOOT/stub-epochs.txt
 (exit 3 without the file).  Nothing starts a server or touches a repository.
 script_copy(links=...) symlinks more real files of the tree into the copy;
@@ -51,7 +51,8 @@ def script_copy(tmp_path, script, stub_extra, links=()):
     # the real commit and cook steps: they call the stub's repo_cvc
     os.symlink(os.path.join(HERE, "lib", "group_commit.sh"),
                w / "lib" / "group_commit.sh")
-    os.symlink(os.path.join(HERE, "capsule_state.py"), w / "capsule_state.py")
+    for rel in ("capsule_state.py", "repository.conf", "repository.py"):
+        os.symlink(os.path.join(HERE, rel), w / rel)
     (w / "capsule_epochs.py").write_text(STUB_EPOCHS)
     for rel in links:
         os.makedirs(os.path.dirname(w / rel), exist_ok=True)

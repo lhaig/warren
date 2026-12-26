@@ -1,5 +1,5 @@
 #!/bin/bash
-# Generate, commit and cook group-warren-test on localhost@warren:1-test:
+# Generate, commit and cook group-warren-test on repo.warrenlinux.org@warren:1-test:
 # group-bootstrap plus the packages of services.txt, each pinned to its full
 # latest version.
 #
@@ -23,7 +23,9 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 : "${BOOT:=/build/warren-test/bootstrap}"
 : "${REPO_MODE:=hosted}"
 : "${DRY_DIR:=/build/warren-test/dry}"
-REPO_LABEL=localhost@warren:1-test
+# shellcheck source=repository.conf
+. "$HERE/repository.conf"
+REPO_LABEL=$WARREN_HOST@warren:1-test
 # shellcheck source=lib/repo.sh
 . "$HERE/lib/repo.sh"
 # shellcheck source=lib/group_commit.sh

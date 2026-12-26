@@ -39,8 +39,9 @@ import capsule_state
 import source_state
 import capsules
 import manifest
+from repository import FC45
 
-DEFAULT_LABEL = "localhost@bootstrap:fc45"
+DEFAULT_LABEL = FC45
 GROUP_NAME = "group-bootstrap"
 CLASS_NAME = "GroupBootstrap"
 

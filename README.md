@@ -86,7 +86,7 @@ The toolchain stages (`STAGE=1`, `2`) and the service stages (`STAGE=test`,
 updates of a test service on its running systemd.
 
 `commit-test-group.sh` (hosted repository) makes `group-warren-test`,
-`group-bootstrap` plus the service packages, on `localhost@warren:1-test`. Its
+`group-bootstrap` plus the service packages, on `repo.warrenlinux.org@warren:1-test`. Its
 root, image and boot checks are options of `install-root.sh`, `make-image.sh`
 and `boot-vm.sh`; the commands are in
 [docs/build-notes.md](docs/build-notes.md), "Boot proof of the service

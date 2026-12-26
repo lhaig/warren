@@ -34,9 +34,9 @@ repo_conary() {
         mkdir -p "$ROOT/etc" "$ROOT/var/lib/warren"
         cp -R "$BOOT/stub-root/." "$ROOT/" ;;
     "query chrony --full-versions --root $ROOT")
-        echo "chrony=/localhost@warren:1-test/${CHRONY_VERSION:-4.9-1-1}" ;;
+        echo "chrony=/repo.warrenlinux.org@warren:1-test/${CHRONY_VERSION:-4.9-1-1}" ;;
     "query group-warren-test --full-versions --root $ROOT")
-        echo "group-warren-test=/localhost@warren:1-test/test_1-1-1" ;;
+        echo "group-warren-test=/repo.warrenlinux.org@warren:1-test/test_1-1-1" ;;
     "verify group-warren-test --root $ROOT" | "verify --all --root $ROOT")
         [ -n "${VERIFY_EMPTY:-}" ] || cat "$BOOT/stub-verify.txt" ;;
     "query --root $ROOT") cat "$BOOT/stub-query.txt" ;;
@@ -129,7 +129,7 @@ VERIFY = ("Update  setup (/localhost@bootstrap:fc45/2.15.1-1-1 -> "
 UNITS = ("chrony-wait.service", "chronyd-restricted.service",
          "chronyd.service", "warrentestd.service")
 EXTRAS = ["group-warren-test",
-          "chrony=localhost@warren:1-test/4.9-1-1"]
+          "chrony=repo.warrenlinux.org@warren:1-test/4.9-1-1"]
 
 
 def service_tree(root, enabled=("chronyd.service", "warrentestd.service"),

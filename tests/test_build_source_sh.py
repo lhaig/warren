@@ -73,7 +73,7 @@ def test_runs_cvc_as_the_owner_not_as_root():
 
 # ---- hosted mode against stubs: which label the chroot is built against ----
 
-TOOLS = "localhost@warren:tools"
+TOOLS = "repo.warrenlinux.org@warren:tools"
 STUB_RMAKE_LIB = r'''
 rmake_prepare() { :; }
 rmake_stop() { :; }
@@ -150,7 +150,7 @@ def test_hosted_stops_when_the_tools_are_only_on_rmake_support(tmp_path):
 
 # ---- STAGE=1 and STAGE=2: the toolchain labels, against a stub rMake ----
 
-STAGE1_ILP = ("localhost@warren:tools localhost@warren:1-stage1 "
+STAGE1_ILP = ("repo.warrenlinux.org@warren:tools repo.warrenlinux.org@warren:1-stage1 "
               "localhost@bootstrap:fc45 localhost@bootstrap:fc45-devel")
 STAGE2_ILP = STAGE1_ILP
 # the installing blocks the stub rMake reports: an invented stage-1 job, and
@@ -214,7 +214,7 @@ recipe-state | dir-state)
 decision)
     built="$2=1.0 already built from 1.0-1 (1.0-1-1)"
     tested=$STUB_TESTED/$2
-    if [ "$REPO_LABEL" = localhost@warren:1-test ] && [ -f "$tested" ]; then
+    if [ "$REPO_LABEL" = repo.warrenlinux.org@warren:1-test ] && [ -f "$tested" ]; then
         [ "$(cat "$tested")" != unreadable ] || { echo "cannot connect" >&2; exit 1; }
         cat "$tested"
     elif [ -n "$STUB_DECISION" ]; then printf '%s\t%s\n' "$STUB_DECISION" "$built"
@@ -252,7 +252,7 @@ def stage_run(tmp_path, stage, listing, recipes=("gmp",), troves=BUILT_TROVES,
     repository call a stub that logs to $TEST_LOG.  STAGE="" is the unstaged
     run: listing is then source-built.txt.  ``held`` is what the labels hold,
     {label suffix: {name: {file: text}}}; ``tested`` {name: decision line} of
-    localhost@warren:1-test; ``services`` a services.txt next to another
+    repo.warrenlinux.org@warren:1-test; ``services`` a services.txt next to another
     stage's list."""
     if os.getuid() == 0:
         pytest.skip("the stub owner of /build must not be root")
@@ -309,8 +309,8 @@ def stage_run(tmp_path, stage, listing, recipes=("gmp",), troves=BUILT_TROVES,
 
 
 @pytest.mark.parametrize("stage, label, ilp", [
-    ("1", "localhost@warren:1-stage1", STAGE1_ILP),
-    ("2", "localhost@warren:1", STAGE2_ILP)])
+    ("1", "repo.warrenlinux.org@warren:1-stage1", STAGE1_ILP),
+    ("2", "repo.warrenlinux.org@warren:1", STAGE2_ILP)])
 def test_stage_builds_and_commits_to_its_label(tmp_path, stage, label, ilp):
     p, log = stage_run(tmp_path, stage, "gmp\n")
     assert p.returncode == 0, p.stderr
@@ -322,8 +322,8 @@ def test_stage_builds_and_commits_to_its_label(tmp_path, stage, label, ilp):
     # the build requirements per label, from the installing blocks
     counts = source_state.buildreq_labels(
         open(os.path.join(HERE, "tests", "fixtures", STAGE_INFO[stage])).read())
-    assert {"localhost@bootstrap:fc45", "localhost@warren:1-stage1",
-            "localhost@warren:tools"} <= set(counts)
+    assert {"localhost@bootstrap:fc45", "repo.warrenlinux.org@warren:1-stage1",
+            "repo.warrenlinux.org@warren:tools"} <= set(counts)
     for where, n in counts.items():
         assert "source: buildreqs from %d %s\n" % (n, where) in p.stdout
 
@@ -353,12 +353,12 @@ def test_stage_two_devel_package_uses_the_devel_label(tmp_path, listing):
     assert p.returncode == 0, p.stderr
     # one rMake, configured once, for the runtime label
     assert log.count("rmake_write_config") == 1
-    assert "rmake_write_config localhost@warren:1 " in log
+    assert "rmake_write_config repo.warrenlinux.org@warren:1 " in log
     for step in ("recipe-state make", "decision make"):
-        assert "commit-source %s [label localhost@warren:1-devel]" % step in log
-    assert "rmake build --no-watch make=localhost@warren:1-devel" in log
-    assert "rmake build --no-watch gmp=localhost@warren:1\n" in log
-    assert "commit-source recipe-state gmp [label localhost@warren:1]" in log
+        assert "commit-source %s [label repo.warrenlinux.org@warren:1-devel]" % step in log
+    assert "rmake build --no-watch make=repo.warrenlinux.org@warren:1-devel" in log
+    assert "rmake build --no-watch gmp=repo.warrenlinux.org@warren:1\n" in log
+    assert "commit-source recipe-state gmp [label repo.warrenlinux.org@warren:1]" in log
 
 
 def test_stage_refuses_an_rpm_component_before_the_commit(tmp_path):
@@ -404,7 +404,7 @@ def test_stage_refuses_a_capsule_recipe(tmp_path):
 def test_stage_rerun_with_an_unchanged_recipe_builds_and_commits_nothing(tmp_path):
     p, log = stage_run(tmp_path, "1", "gmp\n", decision="skip")
     assert p.returncode == 0, p.stderr
-    assert "source: gmp: recipe unchanged on localhost@warren:1-stage1" in p.stdout
+    assert "source: gmp: recipe unchanged on repo.warrenlinux.org@warren:1-stage1" in p.stdout
     assert "source: skip:" in p.stdout
     assert "commit-source decision gmp" in log
     for later in ("rmake build", "rmake commit", "commit-source commit",
@@ -535,7 +535,7 @@ def test_stage_two_refuses_the_build_root_of_the_job(tmp_path):
     # the recipe is the label's: no dry run, the real job is checked
     p, log = stage_run(tmp_path, "2", "gmp\n", info=CAPSULE_INFO)
     assert p.returncode == 1
-    assert "rmake build --no-watch gmp=localhost@warren:1\n" in log
+    assert "rmake build --no-watch gmp=repo.warrenlinux.org@warren:1\n" in log
     assert "rmake commit" not in log
     assert "glibc=localhost@bootstrap:fc45" in p.stderr
     # an earlier step or run has put the source on the label
@@ -556,7 +556,7 @@ def test_stage_two_commits_from_a_clean_build_root_and_prints_it_once(tmp_path):
     assert p.returncode == 0, p.stderr
     assert "commit-source commit gmp" in log and "rmake commit 7" in log
     for which in ("dry run", "job"):
-        line = ("source: %s installing:     gcc:runtime=localhost@warren:"
+        line = ("source: %s installing:     gcc:runtime=repo.warrenlinux.org@warren:"
                 "1-stage1/16.2.0-1-1" % which)
         assert sum(l.startswith(line) for l in p.stdout.splitlines()) == 1
     assert "no toolchain capsule among" in p.stdout
@@ -631,7 +631,7 @@ def test_stage_one_rebuild_processes_only_the_named_package(tmp_path, state):
     # alone, not dry-run, committed or built
     p, log = frozen(tmp_path, STAGE1_REBUILD="mpfr", state=state)
     assert p.returncode == 0, p.stderr
-    assert "rmake build --no-watch mpfr=localhost@warren:1-stage1\n" in log
+    assert "rmake build --no-watch mpfr=repo.warrenlinux.org@warren:1-stage1\n" in log
     for word in ("recipe-state gmp", "decision gmp", "gmp.recipe",
                  "commit-source commit gmp", "gmp=localhost", "rq gmp "):
         assert word not in log, word
@@ -665,7 +665,7 @@ def test_stage_one_rebuild_accepts_a_dry_run_of_the_same_package(tmp_path):
     assert "commit-source commit" not in log and "rmake commit" not in log
     # the build root is checked, and printed once
     assert p.stdout.count("no toolchain capsule among") == 1
-    line = ("source: dry run installing:     gcc:runtime=localhost@warren:"
+    line = ("source: dry run installing:     gcc:runtime=repo.warrenlinux.org@warren:"
             "1-stage1/16.2.0-1-1")
     assert sum(l.startswith(line) for l in p.stdout.splitlines()) == 1
 
@@ -712,7 +712,8 @@ def test_owner_requirement_refuses_the_job_before_rmake_commit(tmp_path, stage):
     assert p.returncode == 1, p.stdout
     assert "owned:config requires userinfo: ownu, groupinfo: owng" in p.stderr
     assert "the binary is not committed (its source is already" in p.stderr
-    assert "rmake build --no-watch gmp=localhost@" in log
+    host = "repo.warrenlinux.org@warren:" if stage else "localhost@bootstrap:"
+    assert "rmake build --no-watch gmp=" + host in log
     assert "rmake commit" not in log
 
 
@@ -764,8 +765,8 @@ def test_unreadable_owner_query_stops_the_build(tmp_path, which, kw):
 
 # ---- STAGE=test and STAGE=release: the service packages of services.txt ----
 
-ONE, DEVEL, TEST = ("localhost@warren:1", "localhost@warren:1-devel",
-                    "localhost@warren:1-test")
+ONE, DEVEL, TEST = ("repo.warrenlinux.org@warren:1", "repo.warrenlinux.org@warren:1-devel",
+                    "repo.warrenlinux.org@warren:1-test")
 FC45S = "localhost@bootstrap:fc45 localhost@bootstrap:fc45-devel"
 SERVICE_ILP = {"test": "%s %s %s %s %s" % (TOOLS, TEST, ONE, DEVEL, FC45S),
                "release": "%s %s %s %s" % (TOOLS, ONE, DEVEL, FC45S)}

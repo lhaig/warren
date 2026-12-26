@@ -1,8 +1,8 @@
 Installing blocks of a service package's build root, which compiles nothing:
 the dry run of warren-tag-handlers with STAGE=test, 2026-12-24.
 [2026-12-24 22:30:12] installing 1 of 5:
-    conary-policy=localhost@warren:tools/1.4_git8a9e69cc80e9-1-1
-    conary-policy:lib=localhost@warren:tools/1.4_git8a9e69cc80e9-1-1
+    conary-policy=repo.warrenlinux.org@warren:tools/1.4_git8a9e69cc80e9-1-1
+    conary-policy:lib=repo.warrenlinux.org@warren:tools/1.4_git8a9e69cc80e9-1-1
 [2026-12-24 22:30:12] installing 2 of 5:
     coreutils-common=localhost@bootstrap:fc45/9.11-1-1
     coreutils-common:rpm=localhost@bootstrap:fc45/9.11-1-1
@@ -25,16 +25,16 @@ the dry run of warren-tag-handlers with STAGE=test, 2026-12-24.
     tzdata=localhost@bootstrap:fc45/2026f-1-1
     tzdata:rpm=localhost@bootstrap:fc45/2026f-1-1
 [2026-12-24 22:30:13] installing 3 of 5:
-    gcc=localhost@warren:1/16.2.0-2-1[is: aarch64]
-    gcc:data=localhost@warren:1/16.2.0-2-1[is: aarch64]
-    gcc:lib=localhost@warren:1/16.2.0-2-1[is: aarch64]
-    glibc:config=localhost@warren:1/2.44-2-1[is: aarch64]
-    glibc:data=localhost@warren:1/2.44-2-1[is: aarch64]
-    glibc:lib=localhost@warren:1/2.44-2-1[is: aarch64]
-    gmp=localhost@warren:1/6.3.0-2-1[is: aarch64]
-    gmp:lib=localhost@warren:1/6.3.0-2-1[is: aarch64]
-    mpfr=localhost@warren:1/4.2.2-2-1[is: aarch64]
-    mpfr:lib=localhost@warren:1/4.2.2-2-1[is: aarch64]
+    gcc=repo.warrenlinux.org@warren:1/16.2.0-2-1[is: aarch64]
+    gcc:data=repo.warrenlinux.org@warren:1/16.2.0-2-1[is: aarch64]
+    gcc:lib=repo.warrenlinux.org@warren:1/16.2.0-2-1[is: aarch64]
+    glibc:config=repo.warrenlinux.org@warren:1/2.44-2-1[is: aarch64]
+    glibc:data=repo.warrenlinux.org@warren:1/2.44-2-1[is: aarch64]
+    glibc:lib=repo.warrenlinux.org@warren:1/2.44-2-1[is: aarch64]
+    gmp=repo.warrenlinux.org@warren:1/6.3.0-2-1[is: aarch64]
+    gmp:lib=repo.warrenlinux.org@warren:1/6.3.0-2-1[is: aarch64]
+    mpfr=repo.warrenlinux.org@warren:1/4.2.2-2-1[is: aarch64]
+    mpfr:lib=repo.warrenlinux.org@warren:1/4.2.2-2-1[is: aarch64]
     zlib-ng-compat=localhost@bootstrap:fc45/2.3.3-3-1[is: aarch64]
     zlib-ng-compat:lib=localhost@bootstrap:fc45/2.3.3-3-1[is: aarch64]
 [2026-12-24 22:30:14] installing 4 of 5:
@@ -247,13 +247,13 @@ the dry run of warren-tag-handlers with STAGE=test, 2026-12-24.
     xz-libs=localhost@bootstrap:fc45/5.8.3-1-1[is: aarch64]
     xz-libs:rpm=localhost@bootstrap:fc45/5.8.3-1-1[is: aarch64]
 [2026-12-24 22:30:20] installing 5 of 5:
-    conary=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:config=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:data=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:doc=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:lib=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:python=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:runtime=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    conary:supdoc=localhost@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
-    glibc=localhost@warren:1/2.44-2-1[is: aarch64]
-    glibc:runtime=localhost@warren:1/2.44-2-1[is: aarch64]
+    conary=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:config=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:data=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:doc=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:lib=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:python=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:runtime=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    conary:supdoc=repo.warrenlinux.org@warren:tools/2.5.9_git7e82fe472038-1-1[is: aarch64]
+    glibc=repo.warrenlinux.org@warren:1/2.44-2-1[is: aarch64]
+    glibc:runtime=repo.warrenlinux.org@warren:1/2.44-2-1[is: aarch64]

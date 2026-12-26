@@ -9,6 +9,8 @@ import threading
 
 import pytest
 
+import repository
+
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -222,9 +224,25 @@ def test_hosted_render_config_points_at_the_vm(hosted):
     assert (hosted.boot / "serverrc").stat().st_mode & 0o777 == 0o600
     assert os.path.realpath(hosted.boot / "home" / ".conaryrc") == \
         os.path.realpath(hosted.boot / "conaryrc")
+    # the VM serves both hosts; each is mapped once, with its account
+    assert "repositoryMap     %s %s" % (repository.WARREN_HOST, url) in lines
+    assert "user              %s admin %s" % (repository.WARREN_HOST, PW) in lines
+    assert sum(l.startswith("repositoryMap") for l in lines) == 2
+    assert sum(l.startswith("user ") for l in lines) == 2
     # non-repository lines as in local mode
     assert "buildLabel        localhost@bootstrap:fc45" in lines
     assert "buildFlavor       is: aarch64" in lines
+
+
+def test_a_warren_label_still_reaches_the_capsules(hosted):
+    url = "https://host.docker.internal:8443/conary/"
+    r = hosted.run("repo_init", url, REPO_LABEL=repository.ONE)
+    assert r.returncode == 0, r.stderr
+    lines = (hosted.boot / "conaryrc").read_text().splitlines()
+    assert "buildLabel        " + repository.ONE in lines
+    assert sorted(l.split()[1] for l in lines
+                  if l.startswith("repositoryMap")) == \
+        [repository.CAPSULE_HOST, repository.WARREN_HOST]
 
 
 @pytest.mark.parametrize("url", [

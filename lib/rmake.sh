@@ -39,8 +39,16 @@
 # shellcheck source=/dev/null
 . "$RMAKE_SRC/extra/rmake-host.sh"
 
+# shellcheck source=repository.conf
+. "$(dirname "${BASH_SOURCE[0]}")/../repository.conf"
 RMAKE_NODE_NAME=${RMAKE_NODE_NAME:-source-node}
 RMAKE_REPOS_NAME=warren-rmake
+
+# rmake_repo_accounts FILE KEY: the admin account on both hosts of the VM
+rmake_repo_accounts() {
+    rmake_account "$1" "$2" "$CAPSULE_HOST" admin "$REPO_PWFILE" &&
+        rmake_account "$1" "$2" "$WARREN_HOST" admin "$REPO_PWFILE"
+}
 
 # rmake_write_config LABEL ILP: the bus certificates, and the client, server
 # and node configuration.  LABEL is the build label (commits go there), ILP
@@ -52,12 +60,14 @@ rmake_write_config() {
     rmake_bus_certs || return 1
     rmake_write_rmakerc "$SCRATCH/rmakerc" "$1" "$2" "$REPO_URL" "$REPO_CA" "$POLICY" \
         "Warren rMake" warren@example.invalid || return 1
-    rmake_account "$SCRATCH/rmakerc" user localhost admin "$REPO_PWFILE" || return 1
+    # rmake_write_rmakerc maps localhost only
+    printf 'repositoryMap       %s %s\n' "$WARREN_HOST" "$REPO_URL" >> "$SCRATCH/rmakerc"
+    rmake_repo_accounts "$SCRATCH/rmakerc" user || return 1
     rmake_bus_settings "$SCRATCH/rmakerc" cli
     # the proxy is the TLS client of the hosted repository and may contact only it
     rmake_write_serverrc "$SCRATCH/serverrc" "$RMAKE_REPOS_NAME" "$hostport"
     printf 'trustedCerts        %s\n' "$REPO_CA" >> "$SCRATCH/serverrc"
-    rmake_account "$SCRATCH/serverrc" reposUser localhost admin "$REPO_PWFILE" || return 1
+    rmake_repo_accounts "$SCRATCH/serverrc" reposUser || return 1
     rmake_bus_settings "$SCRATCH/serverrc" server
     rmake_write_noderc "$SCRATCH/noderc" "$RMAKE_NODE_NAME"
     rmake_bus_settings "$SCRATCH/noderc" "$RMAKE_NODE_NAME"
@@ -67,7 +77,8 @@ rmake_write_config() {
 # until the node is registered
 rmake_start() {
     rmake_start_server "$SCRATCH/serverrc" || return 1
-    rmake_node_accounts "$SCRATCH/noderc" localhost admin "$REPO_PWFILE" || return 1
+    rmake_node_accounts "$SCRATCH/noderc" "$CAPSULE_HOST" admin "$REPO_PWFILE" || return 1
+    rmake_account "$SCRATCH/noderc" reposUser "$WARREN_HOST" admin "$REPO_PWFILE" || return 1
     rmake_start_node "$SCRATCH/noderc"
     rmake_await_node
 }

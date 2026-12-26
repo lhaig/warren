@@ -1,6 +1,6 @@
 [2026-12-20 13:38:57] installing 1 of 5:
-    conary-policy=localhost@warren:tools/1.4_git8a9e69cc80e9-1-1
-    conary-policy:lib=localhost@warren:tools/1.4_git8a9e69cc80e9-1-1
+    conary-policy=repo.warrenlinux.org@warren:tools/1.4_git8a9e69cc80e9-1-1
+    conary-policy:lib=repo.warrenlinux.org@warren:tools/1.4_git8a9e69cc80e9-1-1
 [2026-12-20 13:38:57] installing 2 of 5:
     coreutils-common=localhost@bootstrap:fc45/9.11-1-1
     coreutils-common:rpm=localhost@bootstrap:fc45/9.11-1-1
@@ -291,11 +291,11 @@
     xz-libs=localhost@bootstrap:fc45/5.8.3-1-1[is: aarch64]
     zlib-ng-compat=localhost@bootstrap:fc45/2.3.3-3-1[is: aarch64]
 [2026-12-20 13:39:06] installing 5 of 5:
-    conary=localhost@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
-    conary:config=localhost@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
-    conary:data=localhost@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
-    conary:doc=localhost@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
-    conary:lib=localhost@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
-    conary:python=localhost@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
-    conary:runtime=localhost@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
-    conary:supdoc=localhost@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
+    conary=repo.warrenlinux.org@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
+    conary:config=repo.warrenlinux.org@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
+    conary:data=repo.warrenlinux.org@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
+    conary:doc=repo.warrenlinux.org@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
+    conary:lib=repo.warrenlinux.org@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
+    conary:python=repo.warrenlinux.org@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
+    conary:runtime=repo.warrenlinux.org@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]
+    conary:supdoc=repo.warrenlinux.org@warren:tools/2.5.9_gitefe877e521ec-1-1[is: aarch64]

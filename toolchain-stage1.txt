@@ -1,4 +1,4 @@
-# Packages built from source into localhost@warren:1-stage1 by
+# Packages built from source into repo.warrenlinux.org@warren:1-stage1 by
 # `STAGE=1 build-source.sh WORKDIR` (the toolchain, built against fc45), in
 # build order.  One `NAME` per line, recipes/NAME/NAME.recipe must exist;
 # '#' starts a comment.  kernel-headers, m4, gmp, mpfr, libmpc, tcl, expect,

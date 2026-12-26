@@ -92,12 +92,12 @@ class Binutils(CPackageRecipe):
     # Build requirements by package name: the capsules' components are :rpm,
     # not :runtime, so the defaults of CPackageRecipe do not resolve.  The
     # compiler, assembler, linker, libc and kernel headers are the stage-1
-    # troves of localhost@warren:1-stage1, named by component: the bare names
+    # troves of repo.warrenlinux.org@warren:1-stage1, named by component: the bare names
     # binutils and glibc-devel are Fedora capsules, which build-source.sh
     # STAGE=2 refuses in the chroot.  make and tar are capsules on
     # localhost@bootstrap:fc45-devel, the other tools on
     # localhost@bootstrap:fc45, and conary and conary-policy, which the cook in
-    # the chroot needs, on localhost@warren:tools.  tcl,
+    # the chroot needs, on repo.warrenlinux.org@warren:tools.  tcl,
     # expect and dejagnu are the source builds of 1-stage1 (runtest and what it
     # runs on); zlib-ng-compat is the source build on localhost@bootstrap:fc45.
     clearBuildReqs()

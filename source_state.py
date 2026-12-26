@@ -58,6 +58,9 @@ import os
 import re
 import sys
 
+from repository import (CAPSULE_HOST, FC45, FC45_DEVEL, ONE, ONE_DEVEL, ONE_TEST,
+                        STAGE1, TOOLS_LABEL)
+
 NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._+-]*\Z")
 TROVE_RE = re.compile(r"^(?P<indent>\s*)(?P<name>[^=\s]+)="
                       r"(?:[^/\s=]+/)?(?P<ver>[^/\s=]+)\Z")
@@ -84,13 +87,6 @@ def read_names(text):
     return names
 
 
-TOOLS_LABEL = "localhost@warren:tools"
-FC45 = "localhost@bootstrap:fc45"
-FC45_DEVEL = "localhost@bootstrap:fc45-devel"
-STAGE1 = "localhost@warren:1-stage1"
-ONE = "localhost@warren:1"
-ONE_DEVEL = "localhost@warren:1-devel"
-ONE_TEST = "localhost@warren:1-test"
 SERVICE_STAGES = ("test", "release")
 # stage -> (list file, build label, label of a package declared devel, install
 # label path).  Stage 2 has fc45-devel last (make, patch and tar are only
@@ -341,9 +337,9 @@ def check_toolchain_troves(text, allow=(), require=()):
     toolchain name comes from a localhost@bootstrap: label (a Fedora capsule;
     of a name in ALLOW the runtime capsule on fc45, package and :rpm, is
     accepted),
-    when no toolchain trove of localhost@warren:1-stage1 is listed or no trove
-    at all (a check that sees nothing proves nothing), or when a trove line
-    cannot be read.  An Erase line is no installed trove.  With REQUIRE (a
+    when no toolchain trove of STAGE1 is listed or no trove at all (a check
+    that sees nothing proves nothing), or when a trove line cannot be read.
+    An Erase line is no installed trove.  With REQUIRE (a
     build by one stage's toolchain) a toolchain name from any label not in it
     is refused too, and one of those labels takes the place of 1-stage1."""
     troves, bad, other = [], set(), set()
@@ -358,7 +354,7 @@ def check_toolchain_troves(text, allow=(), require=()):
         troves.append((name, label))
         allowed = (name in allow and comp in ("", ":rpm") and label == FC45)
         if (not allowed and TOOLCHAIN_RE.match(name)
-                and label.startswith("localhost@bootstrap:")):
+                and label.startswith(CAPSULE_HOST + "@bootstrap:")):
             bad.add("%s=%s" % (name, label))
         elif (require and not allowed and TOOLCHAIN_RE.match(name)
                 and label not in require):

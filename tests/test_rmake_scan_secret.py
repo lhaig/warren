@@ -19,6 +19,8 @@ import sys
 
 import pytest
 
+import repository
+
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(HERE, "lib", "rmake.sh")
 BUILD = os.path.join(HERE, "build-source.sh")
@@ -364,6 +366,23 @@ def settings(path):
         if parts and parts[0].startswith("messageBus"):
             out[parts[0]] = parts[1]
     return out
+
+
+def test_write_config_names_both_hosts_of_the_repository(env):
+    tmp_path, pw, lib = env
+    write_config(tmp_path)
+    hosts = [repository.CAPSULE_HOST, repository.WARREN_HOST]
+
+    def found(name, key):
+        text = (tmp_path / "scratch" / name).read_text()
+        return [line.split()[1:] for line in text.splitlines()
+                if line.split()[:1] == [key]]
+
+    assert found("rmakerc", "repositoryMap") == [
+        [host, "https://repo.example:8443/c/"] for host in hosts]
+    for name, key in (("rmakerc", "user"), ("serverrc", "reposUser")):
+        accounts = [a for a in found(name, key) if a[0] in hosts]
+        assert [a[:2] for a in accounts] == [[h, "admin"] for h in hosts], name
 
 
 def test_write_config_makes_certificates_and_settings(env):

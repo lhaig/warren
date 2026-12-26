@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generator, version digest and checks for commit-test-group.sh
 (group-warren-test): group-bootstrap plus every package of services.txt, on
-localhost@warren:1-test.
+the 1-test label.
 
   service_group.py members SERVICES            -> NAME TAB label, one per member
   service_group.py render SERVICES RQDIR       -> the recipe, stdout

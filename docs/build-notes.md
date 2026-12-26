@@ -7,6 +7,16 @@ The build takes a pinned, dependency-complete Fedora 45 RPM set for aarch64 and
 turns it into Conary capsule troves and a bootable image. Generated artefacts go
 in `work/`, which is gitignored.
 
+**Repository names.** `repository.conf` holds the two repository hosts.
+`repo.warrenlinux.org` is for packages built from `recipes/`; `localhost` is for
+the Fedora capsules and `group-bootstrap`, and is not published. The scripts
+source the file and the Python modules read it through `repository.py`. Recipes
+stand alone in the repository, so they spell the host out;
+`tests/test_repository_conf.py` compares them with the file. Until 2026-12-26
+the packages from `recipes/` were on `localhost@warren:*`. Versions and results
+with that name in these notes are from those builds, and the builds are repeated
+under the new name.
+
 Everything runs in the Fedora 45 container of the sibling `conary` checkout,
 which mounts this repo read-write at `/distro`. Run these from the `conary`
 checkout (`devenv/run` is documented in `conary/devenv/README.md`):
@@ -907,8 +917,9 @@ server. Local mode is unchanged.
   `run-proof: repository hosted <url>` before the stages.
 - In the container `lib/repo.sh` renders `$BOOT/conaryrc` (mode 0600, on the
   container volume, re-rendered at every stage start, removed by `--clean`) with
-  `repositoryMap localhost <url>`, `trustedCerts /distro/work/repo-vm/ca.crt`
-  and `user localhost admin <password>`; the label stays
+  `trustedCerts /distro/work/repo-vm/ca.crt` and, for each host of
+  `repository.conf`, `repositoryMap <host> <url>` and
+  `user <host> admin <password>`; the label stays
   `localhost@bootstrap:fc45`. The password is read from
   `/distro/work/repo-vm/admin-password` by the shell inside the container and
   is on no command line, in no log and in no other file. No local server is

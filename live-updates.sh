@@ -30,7 +30,9 @@ DEVENV=${DEVENV:-$CONARY_SRC/devenv/run}
 LIMACTL=${LIMACTL:-limactl}
 REBOOT_WAIT=${REBOOT_WAIT:-300}
 POLL=${POLL:-2}
-LABEL=localhost@warren:1-test
+# shellcheck source=repository.conf
+. "$HERE/repository.conf"
+LABEL=$WARREN_HOST@warren:1-test
 # the changeset files: package, version, file
 WANTED="warren-tag-handlers 1.0 warren-tag-handlers.ccs
 warren-test-service 1 warren-test-service-1.ccs

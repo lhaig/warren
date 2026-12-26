@@ -1,4 +1,4 @@
-"""commit-tools.sh: conary and conary-policy go to localhost@warren:tools only.
+"""commit-tools.sh: conary and conary-policy go to repo.warrenlinux.org@warren:tools only.
 
 Runs a byte copy of the script against a stub lib/repo.sh and a stub
 commit-conary.sh that only record calls; no server, no repository.
@@ -7,7 +7,7 @@ import subprocess
 
 from script_stub import script_copy, run_copy
 
-TOOLS = "localhost@warren:tools"
+TOOLS = "repo.warrenlinux.org@warren:tools"
 STUB_REPO = r'''
 repo_init() { mkdir -p "$BOOT/logs" "$BOOT/tmp" "$BOOT/checkouts"; _log repo_init REPO_LABEL=$REPO_LABEL; }
 repo_conary() { _log repo_conary REPO_LABEL=$REPO_LABEL "$@"; cat "$BOOT/stub-rq.txt" 2>/dev/null || true; }

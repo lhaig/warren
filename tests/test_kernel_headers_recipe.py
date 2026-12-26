@@ -87,5 +87,5 @@ def test_listed_first_in_the_stage_one_list():
     import source_state
     with open(os.path.join(HERE, "toolchain-stage1.txt")) as f:
         listed = source_state.read_stage_list(f.read(), "1")
-    assert listed[0] == ("kernel-headers", "localhost@warren:1-stage1")
+    assert listed[0] == ("kernel-headers", "repo.warrenlinux.org@warren:1-stage1")
     assert os.path.isfile(RECIPE)

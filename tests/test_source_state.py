@@ -175,14 +175,14 @@ def test_cli_query_status_and_require_build(tmp_path, capsys):
 
 def test_stage_config_labels_and_install_label_path():
     assert source_state.stage_config("1") == (
-        "toolchain-stage1.txt", "localhost@warren:1-stage1",
-        "localhost@warren:tools localhost@warren:1-stage1 "
+        "toolchain-stage1.txt", "repo.warrenlinux.org@warren:1-stage1",
+        "repo.warrenlinux.org@warren:tools repo.warrenlinux.org@warren:1-stage1 "
         "localhost@bootstrap:fc45 localhost@bootstrap:fc45-devel")
     # fc45-devel last: make, patch and tar are only there; :1 and :1-devel are
     # not on the path, so a chroot never holds two builds of a library
     assert source_state.stage_config("2") == (
-        "toolchain-stage2.txt", "localhost@warren:1",
-        "localhost@warren:tools localhost@warren:1-stage1 "
+        "toolchain-stage2.txt", "repo.warrenlinux.org@warren:1",
+        "repo.warrenlinux.org@warren:tools repo.warrenlinux.org@warren:1-stage1 "
         "localhost@bootstrap:fc45 localhost@bootstrap:fc45-devel")
     with pytest.raises(ValueError):
         source_state.stage_config("3")
@@ -191,10 +191,10 @@ def test_stage_config_labels_and_install_label_path():
 def test_stage_list_runtime_is_the_default_and_devel_is_stage_two_only():
     text = "# order\nmake devel  # build only\ngmp\nmpfr runtime\n"
     assert source_state.read_stage_list(text, "2") == [
-        ("make", "localhost@warren:1-devel"), ("gmp", "localhost@warren:1"),
-        ("mpfr", "localhost@warren:1")]
+        ("make", "repo.warrenlinux.org@warren:1-devel"), ("gmp", "repo.warrenlinux.org@warren:1"),
+        ("mpfr", "repo.warrenlinux.org@warren:1")]
     assert source_state.read_stage_list("gmp\n", "1") == [
-        ("gmp", "localhost@warren:1-stage1")]
+        ("gmp", "repo.warrenlinux.org@warren:1-stage1")]
     for text, stage in (("make devel\n", "1"), ("gmp other\n", "2"),
                         ("gmp devel extra\n", "2"), ("gmp\ngmp\n", "1"),
                         ("bad/name\n", "1")):
@@ -214,19 +214,19 @@ def test_the_tracked_stage_lists_parse_and_name_recipes_that_exist():
 
 # ---- the service stages (build-source.sh with STAGE=test or release) ----
 
-ONE, TEST = "localhost@warren:1", "localhost@warren:1-test"
+ONE, TEST = "repo.warrenlinux.org@warren:1", "repo.warrenlinux.org@warren:1-test"
 SERVICES = "handlers\nservice test  # never released\ndaemon release\n"
 
 
 def test_service_stage_labels_and_install_label_paths():
-    common = ("localhost@warren:1 localhost@warren:1-devel "
+    common = ("repo.warrenlinux.org@warren:1 repo.warrenlinux.org@warren:1-devel "
               "localhost@bootstrap:fc45 localhost@bootstrap:fc45-devel")
     assert source_state.stage_config("test") == (
         "services.txt", TEST,
-        "localhost@warren:tools localhost@warren:1-test " + common)
+        "repo.warrenlinux.org@warren:tools repo.warrenlinux.org@warren:1-test " + common)
     # no test package can satisfy a released build's requirement
     assert source_state.stage_config("release") == (
-        "services.txt", ONE, "localhost@warren:tools " + common)
+        "services.txt", ONE, "repo.warrenlinux.org@warren:tools " + common)
 
 
 def test_service_list_test_builds_all_and_release_the_unmarked():
@@ -364,8 +364,8 @@ def test_buildreq_labels_counts_the_installing_blocks_only():
                              "rmake-installing.log")).read()
     # an Erase line and the lines after the last block are not requirements
     assert source_state.buildreq_labels(text) == {
-        "localhost@bootstrap:fc45": 3, "localhost@warren:tools": 2,
-        "localhost@warren:1-stage1": 2}
+        "localhost@bootstrap:fc45": 3, "repo.warrenlinux.org@warren:tools": 2,
+        "repo.warrenlinux.org@warren:1-stage1": 2}
     assert source_state.buildreq_labels("no blocks here\n") == {}
 
 
@@ -373,10 +373,10 @@ def test_cli_stage_commands(tmp_path, capsys):
     lst = tmp_path / "l.txt"
     lst.write_text("gmp\nmake devel\n")
     assert source_state.main(["stage-config", "2"]) == 0
-    assert capsys.readouterr().out.split("\t")[1] == "localhost@warren:1"
+    assert capsys.readouterr().out.split("\t")[1] == "repo.warrenlinux.org@warren:1"
     assert source_state.main(["stage-list", "2", str(lst)]) == 0
     assert capsys.readouterr().out == (
-        "gmp\tlocalhost@warren:1\nmake\tlocalhost@warren:1-devel\n")
+        "gmp\trepo.warrenlinux.org@warren:1\nmake\trepo.warrenlinux.org@warren:1-devel\n")
     # an absent list is an empty one
     assert source_state.main(["stage-list", "1", str(tmp_path / "none")]) == 0
     assert capsys.readouterr().out == ""
@@ -470,7 +470,7 @@ def test_buildreq_labels_of_the_real_kernel_headers_job():
     text = fixture("rmake-installing-kernel-headers.log")
     assert source_state.buildreq_labels(text) == {
         "localhost@bootstrap:fc45": 258, "localhost@bootstrap:fc45-devel": 28,
-        "localhost@warren:tools": 10}
+        "repo.warrenlinux.org@warren:tools": 10}
     assert len([1 for _, h in source_state.installing_lines(text) if h]) == 5
 
 
@@ -488,9 +488,9 @@ def test_real_job_troves_parse_and_hold_no_capsule():
 # ---- refuse-toolchain-capsules (check-stage1-chroot.sh) ----
 
 CLEAN_ROOT = (
-    "gcc=localhost@warren:1-stage1/16.2.0-1-1\n"
-    "  gcc:lib=localhost@warren:1-stage1/16.2.0-1-1\n"
-    "glibc=localhost@warren:1-stage1/2.44-1-1\n"
+    "gcc=repo.warrenlinux.org@warren:1-stage1/16.2.0-1-1\n"
+    "  gcc:lib=repo.warrenlinux.org@warren:1-stage1/16.2.0-1-1\n"
+    "glibc=repo.warrenlinux.org@warren:1-stage1/2.44-1-1\n"
     "filesystem=localhost@bootstrap:fc45/3.18-1-1\n"
     "make=localhost@bootstrap:fc45-devel/4.4-1-1\n"
     "libzstd=localhost@bootstrap:fc45/1.5-1-1\n")
@@ -498,7 +498,7 @@ CLEAN_ROOT = (
 
 def test_toolchain_check_accepts_a_source_toolchain_next_to_other_capsules():
     troves = source_state.check_toolchain_troves(CLEAN_ROOT)
-    assert ("gcc", "localhost@warren:1-stage1") in troves
+    assert ("gcc", "repo.warrenlinux.org@warren:1-stage1") in troves
     assert ("filesystem", "localhost@bootstrap:fc45") in troves
 
 
@@ -527,7 +527,7 @@ def test_toolchain_check_refuses_an_empty_list(text):
 def test_toolchain_check_needs_a_stage1_toolchain_trove():
     text = ("gcc-x=localhost@other:x/1-1-1\n"
             "filesystem=localhost@bootstrap:fc45/3.18-1-1\n"
-            "m4=localhost@warren:1-stage1/1-1-1\n")
+            "m4=repo.warrenlinux.org@warren:1-stage1/1-1-1\n")
     with pytest.raises(ValueError, match="1-stage1"):
         source_state.check_toolchain_troves(text)
 
@@ -560,7 +560,7 @@ def test_real_stage_two_build_root_passes_with_the_libxcrypt_capsule_only():
     troves = source_state.check_toolchain_troves(text, allow=("libxcrypt",))
     assert ("libxcrypt", "localhost@bootstrap:fc45") in troves
     for name in ("gcc", "glibc", "binutils", "kernel-headers"):
-        assert (name, "localhost@warren:1-stage1") in troves
+        assert (name, "repo.warrenlinux.org@warren:1-stage1") in troves
     with pytest.raises(ValueError) as exc:
         source_state.check_toolchain_troves(text)
     assert str(exc.value) == ("toolchain capsules: "
@@ -610,12 +610,12 @@ def test_toolchain_check_command_takes_the_allowance(tmp_path):
 
 # ---- --require-label: the toolchain of the given labels only ----
 
-STAGE2_LABELS = ("localhost@warren:1", "localhost@warren:1-devel")
+STAGE2_LABELS = ("repo.warrenlinux.org@warren:1", "repo.warrenlinux.org@warren:1-devel")
 STAGE2_TOOLCHAIN = (
-    "gcc:runtime=localhost@warren:1/16.2.0-2-1\n"
-    "binutils:runtime=localhost@warren:1-devel/2.47-2-1\n"
+    "gcc:runtime=repo.warrenlinux.org@warren:1/16.2.0-2-1\n"
+    "binutils:runtime=repo.warrenlinux.org@warren:1-devel/2.47-2-1\n"
     "libxcrypt=localhost@bootstrap:fc45/4.5.2-1-1\n"
-    "tcl:lib=localhost@warren:1-stage1/8.6-1-1\n"
+    "tcl:lib=repo.warrenlinux.org@warren:1-stage1/8.6-1-1\n"
     "make=localhost@bootstrap:fc45-devel/4.4-1-1\n")
 
 
@@ -624,14 +624,14 @@ def test_required_labels_take_the_toolchain_of_those_labels():
         STAGE2_TOOLCHAIN, allow=("libxcrypt",), require=STAGE2_LABELS)
     # without the option a stage-1 trove is still required
     with pytest.raises(ValueError, match="no toolchain trove of "
-                                         "localhost@warren:1-stage1"):
+                                         "repo.warrenlinux.org@warren:1-stage1"):
         source_state.check_toolchain_troves(STAGE2_TOOLCHAIN,
                                             allow=("libxcrypt",))
 
 
 @pytest.mark.parametrize("line", [
-    "glibc:lib=localhost@warren:1-stage1/2.44-1-1",
-    "gmp:lib=localhost@warren:tools/6.3.0-1-1",
+    "glibc:lib=repo.warrenlinux.org@warren:1-stage1/2.44-1-1",
+    "gmp:lib=repo.warrenlinux.org@warren:tools/6.3.0-1-1",
     "cpp=localhost@other:1/16.2.0-1-1",
     "libgcc=localhost@bootstrap:fc45/16.2.1-1-1",
     "libxcrypt-devel=localhost@bootstrap:fc45-devel/4.5.2-1-1"])
@@ -659,26 +659,26 @@ def test_toolchain_check_command_takes_required_labels(tmp_path, capsys):
             "--require-label", STAGE2_LABELS[1]]
     assert source_state.main(cmd + both) == 0
     assert source_state.main(cmd + both[:2]) == 1
-    assert "binutils:runtime=localhost@warren:1-devel" in capsys.readouterr().err
+    assert "binutils:runtime=repo.warrenlinux.org@warren:1-devel" in capsys.readouterr().err
     assert source_state.main(cmd + ["--require-label"]) == 2
     assert source_state.main(cmd + ["--requires", STAGE2_LABELS[0]]) == 2
 
 
 def test_toolchain_troves_names_each_build_once(tmp_path, capsys):
     text = ("[10:00:00] installing 1 of 1:\n"
-            "    gcc:lib=localhost@warren:1/16.2.0-2-1[is: aarch64]\n"
-            "    gcc:devel=localhost@warren:1/16.2.0-2-1[is: aarch64]\n"
-            "    glibc=/localhost@warren:1-stage1/2.44-1-1\n"
-            "    glibc:lib=localhost@warren:1/2.44-2-1[is: aarch64]\n"
+            "    gcc:lib=repo.warrenlinux.org@warren:1/16.2.0-2-1[is: aarch64]\n"
+            "    gcc:devel=repo.warrenlinux.org@warren:1/16.2.0-2-1[is: aarch64]\n"
+            "    glibc=/repo.warrenlinux.org@warren:1-stage1/2.44-1-1\n"
+            "    glibc:lib=repo.warrenlinux.org@warren:1/2.44-2-1[is: aarch64]\n"
             "    make=localhost@bootstrap:fc45-devel/4.4-1-1\n"
             "    Erase binutils=localhost@bootstrap:fc45/2.47-1-1\n")
     f = tmp_path / "troves"
     f.write_text(text)
     assert source_state.main(["toolchain-troves", str(f)]) == 0
     assert capsys.readouterr().out == (
-        "gcc=localhost@warren:1/16.2.0-2-1\n"
-        "glibc=localhost@warren:1-stage1/2.44-1-1\n"
-        "glibc=localhost@warren:1/2.44-2-1\n")
+        "gcc=repo.warrenlinux.org@warren:1/16.2.0-2-1\n"
+        "glibc=repo.warrenlinux.org@warren:1-stage1/2.44-1-1\n"
+        "glibc=repo.warrenlinux.org@warren:1/2.44-2-1\n")
 
 
 def test_toolchain_troves_of_nothing_is_an_error(tmp_path):
@@ -706,7 +706,7 @@ def test_the_stage_two_list_maps_each_package_to_its_label():
     # A package on the wrong label cannot be taken back
     with open(os.path.join(HERE, "toolchain-stage2.txt")) as f:
         listed = source_state.read_stage_list(f.read(), "2")
-    run, devel = "localhost@warren:1", "localhost@warren:1-devel"
+    run, devel = "repo.warrenlinux.org@warren:1", "repo.warrenlinux.org@warren:1-devel"
     assert listed == [
         ("kernel-headers", devel), ("m4", devel), ("gmp", run), ("mpfr", run),
         ("libmpc", devel), ("binutils", devel), ("glibc", run), ("gcc", run)]

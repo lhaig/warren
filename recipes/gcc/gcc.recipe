@@ -25,7 +25,7 @@
 # version, for stage 2 and for the rebuild on 1-stage1 with branch protection
 # (STAGE1_REBUILD=gcc), and stops the cook if a capsule compiler is installed.
 #
-# The chroot must hold one glibc, the source build of localhost@warren:
+# The chroot must hold one glibc, the source build of repo.warrenlinux.org@warren:
 # 1-stage1: glibc is named by component here, and the cook stops if a capsule
 # of the toolchain's libraries is installed (rMake installs two troves with
 # the same paths without an error).
@@ -103,12 +103,12 @@ class Gcc(CPackageRecipe):
     # Build requirements by package name: the capsules' components are :rpm,
     # not :runtime, so the defaults of CPackageRecipe do not resolve.  The
     # compiler, assembler, linker, libc and kernel headers are the stage-1
-    # troves of localhost@warren:1-stage1, named by component: the bare names
+    # troves of repo.warrenlinux.org@warren:1-stage1, named by component: the bare names
     # binutils and glibc-devel are Fedora capsules, which build-source.sh
     # STAGE=2 refuses in the chroot.  make and tar are capsules on
     # localhost@bootstrap:fc45-devel, the other tools on
     # localhost@bootstrap:fc45, and conary and conary-policy, which the cook in
-    # the chroot needs, on localhost@warren:tools.  gmp,
+    # the chroot needs, on repo.warrenlinux.org@warren:tools.  gmp,
     # mpfr, libmpc, tcl, expect and dejagnu are the source builds of 1-stage1;
     # zlib-ng-compat is the source build on localhost@bootstrap:fc45.
     clearBuildReqs()
@@ -190,7 +190,7 @@ class Gcc(CPackageRecipe):
         # refuses the capsules, which own the same paths)
         r.Run('conary query --full-versions gcc:runtime > gcc.query && '
               'cat gcc.query && grep -q '
-              '"^gcc:runtime=/\\{0,1\\}localhost@warren:1-stage1/%(version)s-" '
+              '"^gcc:runtime=/\\{0,1\\}repo.warrenlinux.org@warren:1-stage1/%(version)s-" '
               'gcc.query && [ "$(gcc -dumpfullversion)" = %(version)s ]')
         # what builds this gcc
         r.Run('gcc --version | head -n 1 && g++ --version | head -n 1 && '
