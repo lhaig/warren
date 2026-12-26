@@ -1,7 +1,7 @@
 # Warren
 
 Warren is an experimental Linux distribution built with
-[Conary](https://github.com/lhaig/conary), the package manager behind rPath
+[Conary](https://github.com/warrenlinux/conary), the package manager behind rPath
 Linux and Foresight Linux. Conary keeps packages in versioned repositories with
 branches, and updates can be rolled back.
 
@@ -40,9 +40,9 @@ The build runs on an Apple silicon Mac. It needs Docker Desktop, QEMU and
 
 Clone the three repositories next to each other:
 
-    git clone https://github.com/lhaig/conary.git
-    git clone https://github.com/lhaig/conary-policy.git
-    git clone https://github.com/lhaig/warren.git
+    git clone https://github.com/warrenlinux/conary.git
+    git clone https://github.com/warrenlinux/conary-policy.git
+    git clone https://github.com/warrenlinux/warren.git
 
 Build Conary in its Fedora container (the first run also builds the container
 image):
