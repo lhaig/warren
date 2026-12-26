@@ -3332,8 +3332,10 @@ running system has been tried.
 - An update keeps content, mode and group. `conary verify` lists the file from
   the installation on, for the group (`--->  +999`, or the name the system
   running Conary has for that id).
-- **Removing the package deletes an edited key file**, without a message or a
-  copy.
+- **Removing the package leaves an edited key file as
+  `/etc/chrony.keys.rpmsave`**, `0640 root:chrony`, with a Conary newer than the
+  one on the labels; that one deletes it without a message or a copy. See
+  "Configuration files" below.
 - A merge conflict would write `/etc/chrony.keys.conflicts` as `0644` with
   shipped lines only; the shipped file is empty.
 
@@ -3402,12 +3404,34 @@ The scratch part needs root and `/proc`:
 
 ## Configuration files (tests/test_config_files.py)
 
-**Removing a package deletes its edited configuration and InitialContents
-files. No message is printed and no copy is kept**, unlike RPM's `.rpmsave`.
-An update that drops such a file from a package that stays warns
-`FILE has changed but has been removed on head` and deletes it all the same.
-Only `conary rollback` brings the text back. For a file like
-`/etc/chrony.keys`: copy it before removing the package.
+**An edited configuration or InitialContents file survives the removal of its
+package as `FILE.rpmsave`**, with its owner, group and mode, and Conary says so:
+
+    /etc/app.conf saved as /etc/app.conf.rpmsave
+
+The same happens when an update drops the file from a package that stays (after
+the warning `FILE has changed but has been removed on head`) and when the
+installation of the package is rolled back. This is RPM's rule and RPM's suffix:
+cron, run-parts and logrotate skip such files, so a saved job does not run on.
+
+- A file without local changes is deleted. A changed mode or owner alone is no
+  local change.
+- An InitialContents file which nobody edited is saved as well if an update
+  changed its shipped text since: the older text is still on disk, and Conary
+  compares it with the installed version only.
+- An older `FILE.rpmsave` is replaced.
+- If `FILE.rpmsave` is a directory, the edited file stays where it is, with a
+  warning.
+- `conary rollback` of the removal restores the file; the copy stays.
+- A new installation starts with the shipped text and does not read the copy:
+  move it back by hand. `/etc/chrony.keys` is an example, and its copy holds the
+  keys: delete it when it is no longer needed.
+- `conary remove FILE` deletes that file without a copy.
+
+Conary does this since 2026-12-25. The conary package on the labels is older: a
+system installed from them still deletes the files without a message or a copy,
+until a newer conary is committed. The output of
+`live-updates.sh` in these notes was made with that older one.
 
 ### Which mark for which file
 

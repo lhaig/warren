@@ -125,7 +125,8 @@ def capsule(workdir):
 
 
 FILES = look(CONF, INIT, CONF + ".conflicts", CONF + ".rpmsave",
-             CONF + ".rpmnew")
+             CONF + ".rpmnew", INIT + ".rpmsave")
+SAVED = {CONF + ".rpmsave", INIT + ".rpmsave"}
 EDIT = [write(CONF, LOCAL), write(INIT, EDITED)]
 INSTALLED = [up("app=1")]
 CHANGED = INSTALLED + EDIT
@@ -343,21 +344,37 @@ def test_rollback_of_an_update_keeps_the_edits(results):
     assert (text(back, CONF), text(back, INIT)) == (LOCAL, EDITED)
 
 
-def test_erase_deletes_edited_files_without_a_message_or_a_copy(results):
-    """Unlike RPM, which leaves FILE.rpmsave.  Only a rollback has the text."""
+def saved(entry):
+    """Assert that both edited files were moved aside, and nothing else."""
+    assert {path for path in entry if entry[path]} == SAVED
+    assert text(entry, CONF + ".rpmsave") == LOCAL
+    assert text(entry, INIT + ".rpmsave") == EDITED
+
+
+def restored(entry):
+    """Assert that a rollback put the edits back; the copies stay."""
+    assert (text(entry, CONF), text(entry, INIT)) == (LOCAL, EDITED)
+    assert text(entry, CONF + ".rpmsave") == LOCAL
+
+
+SAVED_WARNINGS = ["%s saved as %s.rpmsave" % (path, path)
+                  for path in (CONF, INIT)]
+
+
+def test_erase_saves_edited_files(results):
     jobs, (erased, back), _ = steps_of(results, "erase_edited")
-    assert all(entry is None for entry in erased.values())
-    assert jobs[1]["warnings"] == []
-    assert (text(back, CONF), text(back, INIT)) == (LOCAL, EDITED)
+    saved(erased)
+    assert sorted(warned(jobs[1])) == SAVED_WARNINGS
+    restored(back)
 
 
-def test_an_update_that_drops_edited_files_warns_and_deletes_them(results):
+def test_an_update_that_drops_edited_files_saves_them(results):
     jobs, (dropped, back), _ = steps_of(results, "dropped_edited")
-    assert all(entry is None for entry in dropped.values())
-    assert warned(jobs[1]) == [
+    saved(dropped)
+    assert sorted(warned(jobs[1])) == sorted(SAVED_WARNINGS + [
         "%s has changed but has been removed on head" % path
-        for path in (CONF, INIT)]
-    assert (text(back, CONF), text(back, INIT)) == (LOCAL, EDITED)
+        for path in (CONF, INIT)])
+    restored(back)
 
 
 @pytest.mark.parametrize("scenario", ["erase_unedited", "dropped_unedited"])
