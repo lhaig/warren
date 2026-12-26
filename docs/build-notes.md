@@ -3333,9 +3333,8 @@ running system has been tried.
   the installation on, for the group (`--->  +999`, or the name the system
   running Conary has for that id).
 - **Removing the package leaves an edited key file as
-  `/etc/chrony.keys.rpmsave`**, `0640 root:chrony`, with a Conary newer than the
-  one in the image; that one deletes it without a message or a copy. See
-  "Configuration files" below.
+  `/etc/chrony.keys.rpmsave`**, `0640 root:chrony`. See "Configuration files"
+  below.
 - A merge conflict would write `/etc/chrony.keys.conflicts` as `0644` with
   shipped lines only; the shipped file is empty.
 
@@ -3429,10 +3428,9 @@ cron, run-parts and logrotate skip such files, so a saved job does not run on.
 - `conary remove FILE` deletes that file without a copy.
 
 Conary does this since 2026-12-25. `localhost@warren:tools`, which the build
-chroots use, has it since 2026-12-26 (`2.5.9_gitd4c558e4f2ab`). The conary on
-`localhost@bootstrap:fc45`, which the root and the image are installed from, is
-older: such a system still deletes the files without a message or a copy, until
-a newer conary is committed there. The output of
+chroots use, has it since 2026-12-26 (`2.5.9_gitd4c558e4f2ab`), and so does
+`localhost@bootstrap:fc45`, which the root and the image are installed from
+(`2.5.9_gitde22e5406b82` in `group-bootstrap=fc45_cac6e9ebcb76`). The output of
 `live-updates.sh` in these notes was made with that older one.
 
 ### Which mark for which file
